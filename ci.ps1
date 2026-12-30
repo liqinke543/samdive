@@ -33,11 +33,41 @@ foreach ($versionDir in $versions) {
 }
 if (!$sdkBin) { throw "Missing x64 MakePri.exe or MakeAppx.exe in Windows SDK 10.0.26100.0 or later under $kits" }
 $env:Path = "$sdkBin;$env:Path"
+function Test-SdkToolPaths([string]$ExpectedPath, [string[]]$Candidates) {
+    if ($null -eq $Candidates -or $Candidates.Count -eq 0 -or ![IO.Path]::IsPathFullyQualified($ExpectedPath)) { return $false }
+    $canonical = [IO.Path]::GetFullPath($ExpectedPath)
+    foreach ($candidate in $Candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate) -or ![IO.Path]::IsPathFullyQualified($candidate)) { return $false }
+        $actual = [IO.Path]::GetFullPath($candidate)
+        if (![StringComparer]::OrdinalIgnoreCase.Equals($canonical, $actual)) { return $false }
+    }
+    return $true
+}
 foreach ($toolName in 'MakePri.exe','MakeAppx.exe') {
     $expected = Join-Path $sdkBin $toolName
-    $resolved = (Get-Command -Name $toolName -CommandType Application -ErrorAction Stop).Path
-    if ($resolved -ine $expected) { throw "Expected $expected but found $resolved" }
-    Write-Output "Windows SDK tool: $resolved"
+    # Exercise the exact comparison without executing any test path.
+    $versionRoot = [IO.Path]::GetDirectoryName($sdkBin)
+    $duplicate = $versionRoot + '\\x64\' + $toolName.ToLowerInvariant()
+    $wrong = Join-Path $versionRoot "x86\$toolName"
+    if (!(Test-SdkToolPaths $expected @($expected)) -or
+        !(Test-SdkToolPaths $expected @($expected.ToLowerInvariant(), $duplicate)) -or
+        (Test-SdkToolPaths $expected @()) -or
+        (Test-SdkToolPaths $expected @($toolName)) -or
+        (Test-SdkToolPaths $expected @($wrong)) -or
+        (Test-SdkToolPaths $expected @($wrong, $expected)) -or
+        (Test-SdkToolPaths $expected @($expected, $wrong))) {
+        throw "SDK path comparison self-test failed for $toolName"
+    }
+    $first = Get-Command -Name $toolName -ErrorAction Stop | Select-Object -First 1
+    if ($first.CommandType -ne 'Application') {
+        throw "Non-application command takes precedence over $toolName"
+    }
+    $commands = @(Get-Command -Name $toolName -CommandType Application -All -ErrorAction Stop)
+    $paths = @($commands | ForEach-Object { $_.Path })
+    if (!(Test-SdkToolPaths $expected $paths)) {
+        throw "Expected only $expected but found: $($paths -join ' | ')"
+    }
+    Write-Output "Windows SDK tool: $expected ($($paths.Count) matching entries)"
 }
 $stage="$run/package"
 $env:NUGET_PACKAGES="$PSScriptRoot/$run/nuget"
