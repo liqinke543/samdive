@@ -96,7 +96,7 @@ public sealed partial class Desk : Window {
         Voice.Content=mic==null?"本地听写":"结束听写";
         Voice.IsEnabled=s.Editable || mic!=null;
         Refresh.IsEnabled=Capture.IsEnabled=WindowsList.IsEnabled=s.Editable;
-        Connect.IsEnabled=s.Editable && s.Target!=Service.Compatible;
+        CheckServiceButton.IsEnabled=s.Editable && s.Target!=Service.Compatible;
         Policy.Visibility=Vault.Visibility=s.Target==Service.DeepSeek?Visibility.Visible:Visibility.Collapsed;
         Key.IsEnabled=Save.IsEnabled=Forget.IsEnabled=s.Editable;
         KeyState.Text=keyNote;

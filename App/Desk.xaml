@@ -36,7 +36,7 @@
   <HyperlinkButton NavigateUri="https://api-docs.deepseek.com/" Content="DeepSeek 计费与接口"/>
   <HyperlinkButton NavigateUri="https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html" Content="DeepSeek 隐私政策"/>
   </StackPanel>
-  <Button x:Name="Connect" Click="Probe">同意并检查服务</Button>
+  <Button x:Name="CheckServiceButton" Click="Probe">同意并检查服务</Button>
   <TextBlock x:Name="Ability" TextWrapping="Wrap"/>
   <StackPanel x:Name="Vault" Visibility="Collapsed" Spacing="6">
    <TextBlock x:Name="KeyState" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>

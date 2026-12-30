@@ -7,6 +7,12 @@ for ext in ('*.props','*.csproj','*.xaml','*.xml'):
             ET.parse(path)
 view=Path('App/Desk.xaml').read_text()
 code=Path('App/Desk.xaml.cs').read_text()
+# WinUI generates a field for each x:Name and connector members on the same partial class.
+names=re.findall(r'x:Name="(\w+)"',view)
+generated={'Connect','InitializeComponent','GetBindingConnector','Bindings','_contentLoaded'}
+assert len(names)==len(set(names)) and not generated.intersection(names),generated.intersection(names)
+assert 'x:Name="CheckServiceButton" Click="Probe"' in view
+assert 'CheckServiceButton.IsEnabled=s.Editable && s.Target!=Service.Compatible;' in code
 handlers=re.findall(r'(?:Click|KeyDown|TextChanged)="(\w+)"',view)
 assert len(handlers)>=15
 for name in handlers:
