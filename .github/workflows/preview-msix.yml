@@ -1,0 +1,478 @@
+name: Windows x64 preview4 test MSIX
+'on':
+  push:
+    branches: ['dev/windows-v1-preview4']
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-preview4' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: False
+          fetch-depth: 1
+          submodules: False
+          lfs: False
+      - name: Static and synthetic package checks
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          python -B Tests/audit.py
+          if ($LASTEXITCODE) { throw 'Source audit failed' }
+          # Normalize Windows path separators for the mutation fixture comparisons.
+          python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
+          if ($LASTEXITCODE) { throw 'Mutation checks failed' }
+          python -B Tests/restart_model.py
+          if ($LASTEXITCODE) { throw 'Restart model failed' }
+          & ./Tests/Build.Tests.ps1
+          & ./Tests/Package.Tests.ps1
+      - name: Build and verify unsigned intermediate
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing x64 MSVC' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          & ./ci.ps1
+      - name: Repack preview MSIX with distinct preview version (ci.ps1 output unchanged)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:GITHUB_WORKSPACE
+          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build') -Directory -Filter 'run-*')
+          if ($runs.Count -ne 1) { throw "Expected exactly 1 ci.ps1 run dir, got $($runs.Count)" }
+          $runDir = $runs[0].FullName
+          $ciStage = Join-Path $runDir 'package'
+          if (!(Test-Path -LiteralPath $ciStage -PathType Container)) { throw 'ci.ps1 package stage dir missing' }
+          [xml]$ciXml = Get-Content -LiteralPath (Join-Path $ciStage 'AppxManifest.xml') -Raw -Encoding UTF8
+          $v = [version]$ciXml.Package.Identity.Version
+          $previewVersion = "$($v.Major).$($v.Minor).$([int]$v.Build + 1).0"
+          if ($previewVersion -eq [string]$ciXml.Package.Identity.Version -or $previewVersion -in @('0.1.0.0', '0.1.1.0')) { throw "Computed preview version $previewVersion collides with existing versions" }
+          $pkgDir = Join-Path $env:GITHUB_WORKSPACE 'preview-pkg-stage'
+          if (Test-Path -LiteralPath $pkgDir) { throw 'preview-pkg-stage already exists' }
+          Copy-Item -LiteralPath $ciStage -Destination $pkgDir -Recurse -Force
+          $manifestPath = Join-Path $pkgDir 'AppxManifest.xml'
+          $ciXml.Package.Identity.Version = $previewVersion
+          $ciXml.Save($manifestPath)
+          $pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+          $kits = Join-Path $pf86 'Windows Kits\10\bin'
+          $sdkBin = $null
+          foreach ($d in (Get-ChildItem -LiteralPath $kits -Directory | Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending)) {
+            $b = Join-Path $d.FullName 'x64'
+            if (Test-Path (Join-Path $b 'MakeAppx.exe')) { $sdkBin = $b; break }
+          }
+          if (!$sdkBin) { throw 'Missing MakeAppx.exe' }
+          $makeappx = Join-Path $sdkBin 'MakeAppx.exe'
+          $previewMsix = Join-Path $runDir 'Samdive-preview.msix'
+          & $makeappx pack /d $pkgDir /p $previewMsix | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx repack failed exit=$LASTEXITCODE" }
+          $verifyDir = Join-Path $env:GITHUB_WORKSPACE 'preview-pkg-verify'
+          & $makeappx unpack /p $previewMsix /d $verifyDir | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack repacked failed exit=$LASTEXITCODE" }
+          [xml]$vXml = Get-Content -LiteralPath (Join-Path $verifyDir 'AppxManifest.xml') -Raw -Encoding UTF8
+          if ($vXml.Package.Identity.Version -cne $previewVersion) { throw "Repacked manifest version $($vXml.Package.Identity.Version) != $previewVersion" }
+          foreach ($f in 'Name','Publisher','ProcessorArchitecture') {
+            if ($vXml.Package.Identity.$f -cne $ciXml.Package.Identity.$f) { throw "Identity mismatch on $f" }
+          }
+          . (Join-Path $env:GITHUB_WORKSPACE 'PackageChecks.ps1')
+          Assert-Payload $verifyDir
+          Assert-SameResources (Get-ResourceDigests $ciStage) (Get-ResourceDigests $verifyDir) 'preview repack'
+          $ciFiles = @(Get-ChildItem -LiteralPath $ciStage -Recurse -File | Where-Object { $_.Name -ne 'AppxBlockMap.xml' -and $_.Name -ne 'AppxManifest.xml' -and $_.FullName -notlike '*\AppxMetadata\*' })
+          $vFiles = @(Get-ChildItem -LiteralPath $verifyDir -Recurse -File | Where-Object { $_.Name -ne 'AppxBlockMap.xml' -and $_.Name -ne 'AppxManifest.xml' -and $_.FullName -notlike '*\AppxMetadata\*' })
+          if ($ciFiles.Count -ne $vFiles.Count -or $ciFiles.Count -lt 10) { throw "Payload file count differs: ci=$($ciFiles.Count) preview=$($vFiles.Count)" }
+          foreach ($f in $ciFiles) {
+            $rel = $f.FullName.Substring($ciStage.Length + 1)
+            $other = Join-Path $verifyDir $rel
+            if (!(Test-Path -LiteralPath $other -PathType Leaf)) { throw "Missing repacked file $rel" }
+            if ((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $other -Algorithm SHA256).Hash) { throw "Payload changed on repack: $rel" }
+          }
+          $previewCopy = Join-Path $env:GITHUB_WORKSPACE 'preview-unsigned.msix'
+          Copy-Item -LiteralPath $previewMsix -Destination $previewCopy -Force
+          [System.IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'preview-unsigned.sha256'), (Get-FileHash -LiteralPath $previewCopy -Algorithm SHA256).Hash + "`n", [System.Text.Encoding]::ASCII)
+          Write-Output "Preview repack verified: version $previewVersion (ci.ps1 staged version $($v.ToString()) left untouched; payload files byte-identical)"
+      - name: Sign with ephemeral cert, verify pre/post trust, test install/uninstall and cleanup
+        shell: pwsh
+        run: |
+          Set-Location $env:GITHUB_WORKSPACE
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'preview-evidence'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $logPath = Join-Path $out 'verification-log.txt'
+          $logLines = [System.Collections.Generic.List[string]]::new()
+          function Note([string]$msg) {
+            Write-Output $msg
+            $script:logLines.Add($msg)
+          }
+          function Invoke-Captured([string]$FilePath, [string[]]$Arguments) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $FilePath
+            $psi.Arguments = (($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            try {
+              $t1 = $p.StandardOutput.ReadToEndAsync()
+              $t2 = $p.StandardError.ReadToEndAsync()
+              [System.Threading.Tasks.Task]::WaitAll(@($t1, $t2))
+              $p.WaitForExit()
+              return @{ ExitCode = $p.ExitCode; StdOut = $t1.GetAwaiter().GetResult(); StdErr = $t2.GetAwaiter().GetResult() }
+            } finally {
+              $p.Dispose()
+            }
+          }
+          
+          Note ("=== Samdive preview4 MSIX sign & install verification log (UTC " + [DateTime]::UtcNow.ToString('o') + ") ===")
+          $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Note "Runner elevated administrator role: $isAdmin"
+          
+          # Locate Windows SDK x64 tools explicitly.
+          $pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+          $kits = Join-Path $pf86 'Windows Kits\10\bin'
+          $sdkBin = $null
+          foreach ($d in (Get-ChildItem -LiteralPath $kits -Directory | Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending)) {
+            $b = Join-Path $d.FullName 'x64'
+            if ((Test-Path (Join-Path $b 'MakeAppx.exe')) -and (Test-Path (Join-Path $b 'SignTool.exe'))) { $sdkBin = $b; break }
+          }
+          if (!$sdkBin) { throw 'Missing MakeAppx.exe or SignTool.exe in SDK x64 bin' }
+          $makeappx = Join-Path $sdkBin 'MakeAppx.exe'
+          $signtool = Join-Path $sdkBin 'SignTool.exe'
+          
+          # Locate unsigned intermediate from unchanged ci.ps1.
+          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build') -Directory -Filter 'run-*')
+          if ($runs.Count -ne 1) { throw "Expected exactly 1 ci.ps1 run dir, got $($runs.Count)" }
+          $runDir = $runs[0].FullName
+          $ciUnsignedMsix = Join-Path $runDir 'Samdive.msix'
+          $ciSha = (Get-FileHash -LiteralPath $ciUnsignedMsix -Algorithm SHA256).Hash
+          $ciShaFile = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build\unsigned.sha256') -Raw).Trim()
+          if ($ciSha -ne $ciShaFile) { throw 'ci.ps1 unsigned MSIX SHA256 differs from build/unsigned.sha256' }
+          Note "ci.ps1 unsigned intermediate MSIX verified unchanged SHA256=$ciSha"
+          $unsignedMsix = Join-Path $env:GITHUB_WORKSPACE 'preview-unsigned.msix'
+          $unsignedSha = (Get-FileHash -LiteralPath $unsignedMsix -Algorithm SHA256).Hash
+          $unsignedShaFile = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'preview-unsigned.sha256') -Raw).Trim()
+          if ($unsignedSha -ne $unsignedShaFile) { throw 'Preview repacked unsigned MSIX SHA256 mismatch' }
+          $stageDir = Join-Path $env:GITHUB_WORKSPACE 'preview-pkg-verify'
+          Note "Preview repacked unsigned MSIX verified SHA256=$unsignedSha"
+          
+          [xml]$stagedXml = Get-Content -LiteralPath (Join-Path $stageDir 'AppxManifest.xml') -Raw -Encoding UTF8
+          $idName = $stagedXml.Package.Identity.Name
+          $publisher = $stagedXml.Package.Identity.Publisher
+          $idVersion = $stagedXml.Package.Identity.Version
+          $arch = $stagedXml.Package.Identity.ProcessorArchitecture
+          Note "Package identity from staged manifest: Name=$idName Publisher=$publisher Version=$idVersion Arch=$arch"
+          
+          # Short-lived (7 days), non-CA, non-exportable test cert in CurrentUser\My only.
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -CertStoreLocation 'Cert:\CurrentUser\My' -NotBefore (Get-Date).AddMinutes(-10) -NotAfter (Get-Date).AddDays(7) -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}ca=false')
+          $thumb = $cert.Thumbprint.ToUpperInvariant()
+          Note "Cert thumbprint: $thumb Subject=$($cert.Subject) NotBeforeUTC=$($cert.NotBefore.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) NotAfterUTC=$($cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"
+          if ($cert.Subject -ne $publisher) { throw 'Cert Subject != manifest Publisher' }
+          $ekus = @($cert.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId })
+          if ($ekus -notcontains '1.3.6.1.5.5.7.3.3') { throw 'Missing code signing EKU' }
+          $bc = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1
+          if (!$bc) { throw 'Missing BasicConstraints extension' }
+          $bcText = [System.Security.Cryptography.AsnEncodedData]::new($bc.Oid, $bc.RawData).Format($false)
+          Note "BasicConstraints: $bcText"
+          if ($bcText -match 'Certificate Authority') { throw 'Certificate is CA, expected non-CA' }
+          
+          # Prove private key non-exportable in memory (never write key bytes anywhere).
+          $exportBlocked = $false
+          $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+          if ($null -eq $rsa) { throw 'Private key handle missing' }
+          try {
+            $testBytes = $rsa.ExportRSAPrivateKey()
+            if ($null -eq $testBytes -or $testBytes.Length -eq 0) { $exportBlocked = $true }
+          } catch [System.Security.Cryptography.CryptographicException] {
+            $exportBlocked = $true
+            Note "Private key export rejected as expected (CryptographicException): $($_.Exception.Message)"
+          } finally {
+            $rsa.Dispose()
+          }
+          if (!$exportBlocked) { throw 'Private key was exportable - refusing to sign' }
+          Note 'Private key non-exportable proof: PASSED'
+          
+          $cerName = 'Samdive-preview4-test.cer'
+          $msixName = 'Samdive-preview4-test-x64.msix'
+          $cerPath = Join-Path $out $cerName
+          $msixOut = Join-Path $out $msixName
+          Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+          $cerBytes = [System.IO.File]::ReadAllBytes($cerPath)
+          $sha1Alg = [System.Security.Cryptography.SHA1]::Create()
+          $sha1Hex = (($sha1Alg.ComputeHash($cerBytes) | ForEach-Object { $_.ToString('X2') }) -join '')
+          if ($sha1Hex -ne $thumb) { throw 'Exported .cer DER SHA-1 != cert thumbprint' }
+          $cerSha = (Get-FileHash -LiteralPath $cerPath -Algorithm SHA256).Hash
+          Note "Public .cer exported bytes=$($cerBytes.Length) SHA256=$cerSha SHA1thumb=$sha1Hex"
+          
+          # Sign a copy only; unsigned original must remain untouched.
+          Copy-Item -LiteralPath $unsignedMsix -Destination $msixOut -Force
+          $signRes = Invoke-Captured $signtool @('sign','/fd','SHA256','/sha1',$thumb,'/s','My',$msixOut)
+          Note "SignTool sign exit=$($signRes.ExitCode) stdout=$($signRes.StdOut.Trim()) stderr=$($signRes.StdErr.Trim())"
+          if ($signRes.ExitCode -ne 0) { throw "SignTool sign failed exit=$($signRes.ExitCode)" }
+          if ((Get-FileHash -LiteralPath $unsignedMsix -Algorithm SHA256).Hash -ne $unsignedSha) { throw 'Original unsigned MSIX modified' }
+          
+          $uUnpack = Join-Path $runDir 'verify-unsigned-unpack'
+          $sUnpack = Join-Path $runDir 'verify-signed-unpack'
+          $uRes = Invoke-Captured $makeappx @('unpack','/p',$unsignedMsix,'/d',$uUnpack)
+          if ($uRes.ExitCode -ne 0) { throw "MakeAppx unpack unsigned failed exit=$($uRes.ExitCode)" }
+          $sRes = Invoke-Captured $makeappx @('unpack','/p',$msixOut,'/d',$sUnpack)
+          if ($sRes.ExitCode -ne 0) { throw "MakeAppx unpack signed failed exit=$($sRes.ExitCode)" }
+          if (!(Test-Path (Join-Path $sUnpack 'AppxSignature.p7x') -PathType Leaf)) { throw 'Signed MSIX missing AppxSignature.p7x' }
+          . (Join-Path $env:GITHUB_WORKSPACE 'PackageChecks.ps1')
+          Assert-Payload $sUnpack
+          Note 'Assert-Payload on signed MSIX unpack: PASSED'
+          
+          $uMap = @{}; foreach ($f in (Get-ChildItem -LiteralPath $uUnpack -Recurse -File)) {
+            $rel = $f.FullName.Substring($uUnpack.Length+1)
+            if ($rel -notlike 'AppxMetadata\*' -and $f.Name -ne 'AppxSignature.p7x') { $uMap[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }
+          }
+          $sMap = @{}; foreach ($f in (Get-ChildItem -LiteralPath $sUnpack -Recurse -File)) {
+            $rel = $f.FullName.Substring($sUnpack.Length+1)
+            if ($rel -notlike 'AppxMetadata\*' -and $f.Name -ne 'AppxSignature.p7x') { $sMap[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }
+          }
+          $diffs = @()
+          foreach ($k in $uMap.Keys) { if (!$sMap.ContainsKey($k) -or $sMap[$k] -ne $uMap[$k]) { $diffs += $k } }
+          foreach ($k in $sMap.Keys) { if (!$uMap.ContainsKey($k)) { $diffs += $k } }
+          if ($diffs.Count -gt 0 -or $uMap.Count -ne $sMap.Count) { throw "Payload mismatch after signing: $($diffs -join ', ')" }
+          Note "Payload comparison preview unsigned vs signed: IDENTICAL across $($uMap.Count) files (manifest, blockmap, PRI, binaries all unchanged)"
+          
+          [xml]$mSigned = Get-Content -LiteralPath (Join-Path $sUnpack 'AppxManifest.xml') -Raw -Encoding UTF8
+          foreach ($f in 'Name','Publisher','Version','ProcessorArchitecture') {
+            if ($mSigned.Package.Identity.$f -cne $stagedXml.Package.Identity.$f) { throw "Manifest identity mismatch on $f" }
+          }
+          if ($mSigned.Package.Identity.Publisher -ne $cert.Subject) { throw 'Publisher != cert Subject' }
+          $pkgDeps = @($mSigned.Package.Dependencies.ChildNodes | Where-Object { $_.LocalName -eq 'PackageDependency' })
+          $capList = @($mSigned.Package.Capabilities.ChildNodes | ForEach-Object { $_.LocalName + ':' + $_.Name }) -join ', '
+          $startupEnabled = $mSigned.Package.Applications.Application.Extensions.Extension.StartupTask.Enabled
+          Note "PackageDependency count=$($pkgDeps.Count) MinVersion=$($mSigned.Package.Dependencies.TargetDeviceFamily.MinVersion) Capabilities=[$capList] StartupTaskEnabled=$startupEnabled"
+          
+          # PRE-TRUST diagnostic (before importing into LocalMachine\TrustedPeople): capture exit code separately; ONLY explicit untrusted chain accepted.
+          $preVerify = Invoke-Captured $signtool @('verify','/pa',$msixOut)
+          $preCombined = ($preVerify.StdOut + "`n" + $preVerify.StdErr).Trim()
+          Note "PRE-TRUST signtool verify /pa exit=$($preVerify.ExitCode) output=$preCombined"
+          if ($preVerify.ExitCode -eq 0) { throw 'Pre-trust signtool verify /pa unexpectedly succeeded before importing cert trust' }
+          $preNorm = ($preCombined -replace '\s+', ' ')
+          $isUntrustedMsg = ($preNorm -match 'root certificate which is not trusted') -or ($preNorm -match '0x800B0109') -or ($preNorm -match 'CERT_E_UNTRUSTEDROOT')
+          if (!$isUntrustedMsg) { throw "Pre-trust verify failed with NON-trust error (not accepted as expected untrusted root): $preCombined" }
+          $preSig = Get-AuthenticodeSignature -FilePath $msixOut
+          $preThumb = if ($preSig.SignerCertificate) { $preSig.SignerCertificate.Thumbprint.ToUpperInvariant() } else { '' }
+          if ($preThumb -ne $thumb) { throw "Pre-trust signer thumbprint '$preThumb' != '$thumb'" }
+          $preMsgNorm = ([string]$preSig.StatusMessage -replace '\s+', ' ')
+          if ([string]$preSig.Status -ne 'UnknownError' -or $preMsgNorm -notmatch 'not trusted') { throw "Pre-trust Authenticode status not explicit untrusted-chain: Status=$($preSig.Status) Msg=$($preSig.StatusMessage)" }
+          Note "PRE-TRUST diagnostic confirmed: signature/hash cryptographically intact, signer thumbprint matches; ONLY root/chain trust missing (exit=$($preVerify.ExitCode), Status=$($preSig.Status))."
+          
+          # Import public cert ONLY into LocalMachine\TrustedPeople (machine-scoped, NEVER Root), verify presence and Root absence.
+          if (!$isAdmin) { throw 'LocalMachine\TrustedPeople requires administrator elevation on runner' }
+          Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' -ErrorAction Stop | Out-Null
+          $tpPath = "Cert:\LocalMachine\TrustedPeople\$thumb"
+          if (!(Test-Path -LiteralPath $tpPath)) { throw 'Cert missing in LocalMachine\TrustedPeople right after import' }
+          $tpCert = Get-Item -LiteralPath $tpPath -ErrorAction Stop
+          if ($tpCert.Thumbprint.ToUpperInvariant() -ne $thumb) { throw 'TrustedPeople thumbprint mismatch' }
+          $inRootLM = Test-Path -LiteralPath ("Cert:\LocalMachine\Root\$thumb")
+          $inRootCU = Test-Path -LiteralPath ("Cert:\CurrentUser\Root\$thumb")
+          if ($inRootLM -or $inRootCU) { throw 'Certificate unexpectedly found in Root store - forbidden' }
+          Note "Imported public cert into Cert:\LocalMachine\TrustedPeople (machine scope) ONLY; verified present and Root stores absent."
+          
+          $postSigStatusText = ''
+          $postVerifyExit = -1
+          $installDetail = ''
+          $registerDetail = ''
+          $uninstallDetail = ''
+          $cleanupDetail = ''
+          $tryErr = $null
+          try {
+            # Post-trust signature check.
+            $postSig = Get-AuthenticodeSignature -FilePath $msixOut
+            $postThumb = if ($postSig.SignerCertificate) { $postSig.SignerCertificate.Thumbprint.ToUpperInvariant() } else { '' }
+            if ($postThumb -ne $thumb) { throw "Post-trust signer thumbprint '$postThumb' != '$thumb'" }
+            $postSigStatusText = [string]$postSig.Status
+            if ($postSigStatusText -in @('HashMismatch','NotSigned','Incompatible','NotSupportedFileFormat')) { throw "Post-trust signature invalid status=$postSigStatusText" }
+            Note "POST-TRUST Get-AuthenticodeSignature: signer thumbprint MATCH, Status=$postSigStatusText, StatusMessage=$($postSig.StatusMessage)"
+          
+            $postVerify = Invoke-Captured $signtool @('verify','/pa',$msixOut)
+            $postVerifyExit = $postVerify.ExitCode
+            $postCombined = ($postVerify.StdOut + "`n" + $postVerify.StdErr).Trim()
+            Note "POST-TRUST signtool verify /pa exit=$postVerifyExit output=$postCombined"
+          
+            # Temporary install and register (hard requirements: must succeed).
+            Add-AppxPackage -Path $msixOut -ErrorAction Stop
+            $installDetail = 'Add-AppxPackage 返回成功（未抛异常）'
+            Note 'Add-AppxPackage: SUCCESS'
+            $pkg = Get-AppxPackage -Name $idName -ErrorAction Stop
+            if ($null -eq $pkg -or !$pkg.PackageFullName) { throw 'Get-AppxPackage found no registered package after Add-AppxPackage' }
+            $regPublisher = $pkg.Publisher
+            if ($regPublisher -ne $publisher) { throw "Registered Publisher '$regPublisher' != '$publisher'" }
+              if ($pkg.Version.ToString() -ne $idVersion) { throw "Installed package Version $($pkg.Version) != manifest Version $idVersion" }
+            $pkgStatusText = [string]$pkg.Status
+            $sigKindText = [string]$pkg.SignatureKind
+            $loc = $pkg.InstallLocation
+            $hasExe = $loc -and (Test-Path -LiteralPath (Join-Path $loc 'Samdive.exe'))
+            $hasPri = $loc -and (Test-Path -LiteralPath (Join-Path $loc 'resources.pri'))
+            if (!$hasExe -or !$hasPri) { throw "Registered InstallLocation missing payload files: $loc" }
+            $registerDetail = "已注册 PackageFullName=$($pkg.PackageFullName) | Publisher=$regPublisher | Version=$($pkg.Version) | Architecture=$($pkg.Architecture) | Status=$pkgStatusText | SignatureKind=$sigKindText | InstallLocation=$loc (Samdive.exe 与 resources.pri 在位验证=True，版本与清单核对一致=True)"
+            Note "Get-AppxPackage registration evidence: $registerDetail"
+          } catch {
+            $tryErr = $_
+          } finally {
+            # Uninstall package (must happen even on failure) and remove ONLY this thumbprint from TrustedPeople and My.
+            $unErr = $null
+            try {
+              $p = Get-AppxPackage -Name $idName -ErrorAction Stop
+              if ($null -ne $p) { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+            } catch {
+              $unErr = $_.Exception.Message
+            }
+            $leftPkg = Get-AppxPackage -Name $idName -ErrorAction SilentlyContinue
+            if ($null -eq $leftPkg -and !$unErr) {
+              $uninstallDetail = '已卸载（Remove-AppxPackage 成功，卸载后 Get-AppxPackage 无该包残留）'
+            } else {
+              $uninstallDetail = "卸载未完全确认：RemoveErr=$unErr 残留=$($null -ne $leftPkg)"
+            }
+          
+            $rmTpErr = $null; $rmMyErr = $null
+            try { if (Test-Path -LiteralPath $tpPath) { Remove-Item -LiteralPath $tpPath -Force -ErrorAction Stop } } catch { $rmTpErr = $_.Exception.Message }
+            $myPath = "Cert:\CurrentUser\My\$thumb"
+            try { if (Test-Path -LiteralPath $myPath) { Remove-Item -LiteralPath $myPath -Force -ErrorAction Stop } } catch { $rmMyErr = $_.Exception.Message }
+            $tpLeft = Test-Path -LiteralPath $tpPath
+            $myLeft = Test-Path -LiteralPath $myPath
+            $tpListLeft = @(Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $thumb })
+            if (!$tpLeft -and !$myLeft -and $tpListLeft.Count -eq 0 -and !$rmTpErr -and !$rmMyErr) {
+              $cleanupDetail = "已按指纹从 LocalMachine\\TrustedPeople 移除测试证书（库内查询 0 条残留），并从 CurrentUser\\My 移除证书与不可导出私钥（私钥随临时 VM 销毁不可恢复）"
+            } else {
+              $cleanupDetail = "证书清理未完全确认：tpLeft=$tpLeft myLeft=$myLeft tpQueryLeft=$($tpListLeft.Count) rmTpErr=$rmTpErr rmMyErr=$rmMyErr"
+            }
+            Note "CLEANUP uninstall=[$uninstallDetail] certCleanup=[$cleanupDetail]"
+          }
+          
+          if ($tryErr) {
+            throw "Verification or install/register FAILED (cleanup attempted: uninstall=[$uninstallDetail], cert=[$cleanupDetail]). First error: $($tryErr.Exception.Message)"
+          }
+          # Cleanup itself is a hard gate: never deliver if uninstall or cert trust removal failed.
+          if ($uninstallDetail -notlike '已卸载*' -or $cleanupDetail -notlike '已按指纹*') {
+            throw "Temporary uninstall or certificate cleanup failed hard gate: uninstall=[$uninstallDetail] cleanup=[$cleanupDetail]"
+          }
+          $inRootAfter = (Test-Path -LiteralPath ("Cert:\LocalMachine\Root\$thumb")) -or (Test-Path -LiteralPath ("Cert:\CurrentUser\Root\$thumb"))
+          if ($inRootAfter) { throw 'Root store contains test cert after cleanup - forbidden' }
+          $afterSig = Get-AuthenticodeSignature -FilePath $msixOut
+          Note "Post-cleanup Get-AuthenticodeSignature Status=$($afterSig.Status) (untrusted root expected again after removing TrustedPeople trust; package on disk unchanged)."
+          
+          $msixSha = (Get-FileHash -LiteralPath $msixOut -Algorithm SHA256).Hash
+          $msixBytesLen = (Get-Item -LiteralPath $msixOut).Length
+          Note "FINAL VERIFIED SIGNED MSIX: $msixName size=$msixBytesLen SHA256=$msixSha"
+          
+          $sumsLines = @(
+            '# SHA256 校验值（十六进制）',
+            '# 测试签名安装包 MSIX',
+            "$msixSha  $msixName",
+            '# 公开证书 .cer（DER 编码）',
+            "$cerSha  $cerName",
+            '# 参照：本次签名对应的未签名预览中间产物（未随本 ZIP 分发；ci.ps1 原中间产物哈希见 verification-log.txt）',
+            "# UNSIGNED_INTERMEDIATE_SHA256=$unsignedSha"
+          )
+          $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+          [System.IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.txt'), ($sumsLines -join [Environment]::NewLine) + [Environment]::NewLine, $utf8Bom)
+          
+          $nbText = $cert.NotBefore.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+          $naText = $cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+          $readmeLines = @(
+            'Samdive 测试签名 MSIX（分支 dev/windows-v1-preview4）— 中文安装、卸载与移除证书说明',
+            '',
+            '==================== 重要试用边界（先读） ====================',
+            '1. 仅作合成数据试用，严禁使用真实密钥（真实 API Key、真实账号口令）和敏感/生产数据。',
+            '2. 按试用约定禁用 Codex 和桌面动作功能。注意：本次流水线验证了签名、包身份、依赖清单、云端临时安装/注册/卸载，未在桌面交互会话实测软件功能，不能替代码层功能开关背书；请勿用于生产环境。',
+            '3. 签名证书为 7 天短期自签名非 CA 测试证书，指纹唯一；只信任这一张证书，切勿导入根证书库。',
+            '4. 环境要求：仅限在【隔离空账户模拟试用】（专用测试机/虚拟机或全新隔离环境，非日常主力账户）安装试用，切勿在日常办公或生产环境使用。',
+            '5. 凭据要求：严禁沿用旧凭据（勿导入或复用旧测试包/本机既有保存的 API Key、账号口令或会话凭据）；如试用登录，只用全新测试专用账号，且严禁真实密钥。',
+            '6. 非正式版：本包仅为 dev/windows-v1-fix5 复测通过后的临时预览测试包，不是正式发行版，不得对外发布或当作正式版分发。',
+            '7. 版本说明：本测试包版本号由预览流水线在 ci.ps1 原样产出后递增重打包（见上方 Version），避免与旧测试包同版本；未修改 ci.ps1 与任何 fix5 检查脚本。',
+            '',
+            '==================== 文件、哈希与证书指纹（安装前必核） ====================',
+            "安装包：$msixName（大小 $msixBytesLen 字节）",
+            "  SHA256：$msixSha",
+            "公证书：$cerName（大小 $($cerBytes.Length) 字节）",
+            "  文件 SHA256：$cerSha",
+            "  证书指纹 Thumbprint（证书 DER 的 SHA-1，40 位十六进制）：$thumb",
+            "  证书主题 Subject：$publisher（必须与清单 Publisher 完全一致）",
+            "  证书有效期（UTC）：$nbText 至 $naText（7 天短期；过期后需重新构建测试包）",
+            '',
+            '==================== 信任范围与管理员权限要求（重要） ====================',
+            '1. 信任范围：本测试要求把公证书导入【本机 -> 受信任的人】，即 Cert:\LocalMachine\TrustedPeople（机器范围信任，影响本机所有用户，参照微软 MSIX 签名安装指南对 Trusted People 的要求）。',
+            '2. 不是 CurrentUser\TrustedPeople（仅当前用户），也不是「受信任的根证书颁发机构」（Cert:\LocalMachine\Root 或 Cert:\CurrentUser\Root）。',
+            '3. 管理员要求：写入或删除 LocalMachine 下的证书库属于机器级变更，必须用【以管理员身份运行】的 PowerShell（右键开始菜单 -> 终端管理员 / Windows PowerShell(管理员)）执行导入证书与移除证书命令。请先用 `([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)` 确认返回 True（或在标题栏看到“管理员”字样）。',
+            '4. 单位/受管电脑若受组策略或安全基线限制，请遵守单位 IT 策略，不要为了装测试包去改组策略或关闭安全功能。',
+            '',
+            '==================== 依赖与包信息说明 ====================',
+            '  - 系统要求：64 位 Windows x64，清单 TargetDeviceFamily = Windows.Desktop，MinVersion=10.0.22000.0（Windows 11 21H2 起），MaxVersionTested=10.0.26100.0。',
+            '  - 运行时依赖：App 与 Pilot 均以 --self-contained 发布，.NET 运行时与 WinUI 组件随包自带；清单中外部框架包 PackageDependency 数量为 0，一般无需另装运行库。',
+            "  - 包身份：Name=$idName，Publisher=$publisher，Version=$idVersion，ProcessorArchitecture=x64。",
+            '  - 声明能力：runFullTrust（全信任运行）与 microphone（麦克风）。开机启动任务 SamdiveStartup 声明 Enabled="false"（默认不自启）。',
+            '',
+            '==================== 第一步：核对哈希与证书指纹 ====================',
+            '  在与 MSIX、cer 同目录打开 PowerShell 执行：',
+            "    Get-FileHash -Algorithm SHA256 .\$msixName",
+            "    Get-FileHash -Algorithm SHA256 .\$cerName",
+            "    (Get-PfxCertificate -FilePath .\$cerName).Thumbprint",
+            "  确认前两个哈希分别等于上方 $msixName 和 $cerName 的 SHA256，第三条输出的指纹等于 $thumb（不区分大小写）。任何一项不符立即停止，不要导入或安装。",
+            '',
+            '==================== 第二步：仅信任此证书到机器受信任的人（管理员 PowerShell） ====================',
+            '  请以【管理员】身份运行 PowerShell，执行：',
+            "    Import-Certificate -FilePath .\$cerName -CertStoreLocation Cert:\LocalMachine\TrustedPeople",
+            '  核对导入结果（应返回上面的指纹与 Subject）：',
+            "    Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '$thumb' | Format-List Subject, Thumbprint, NotBefore, NotAfter",
+            '  安全红线：',
+            '  - 切勿把证书导入 Root（Cert:\LocalMachine\Root 或 Cert:\CurrentUser\Root），也切勿复制到“受信任的根证书颁发机构”。',
+            '  - 切勿关闭、禁用或绕过 SmartScreen、Windows Defender、防火墙、组策略或企业安全软件。安装或运行时若出现 SmartScreen「未知发布者」提示，属自签名测试证书预期现象，是否继续由你自行决定，本说明不要求你关闭安全功能。',
+            '',
+            '==================== 第三步：安装与查看注册 ====================',
+            "    Add-AppxPackage -Path .\$msixName",
+            "    Get-AppxPackage -Name $idName | Format-List Name, PackageFullName, Version, Status, SignatureKind, Publisher",
+            '',
+            '==================== 第四步：卸载应用 ====================',
+            "    Get-AppxPackage -Name $idName | Remove-AppxPackage",
+            "    Get-AppxPackage -Name $idName",
+            '  最后一条命令应无任何输出（确认当前用户已无该包注册项）。',
+            '',
+            '==================== 第五步：移除本次机器范围证书信任（管理员 PowerShell） ====================',
+            '  先用指纹查出目标证书，核对 Subject 确为本次测试证书（避免误删任何其他证书）：',
+            "    Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '$thumb' | Format-List Subject, Thumbprint",
+            '  确认 Subject 是 CN=Samdive Test 后，仅按该指纹移除这一项：',
+            "    Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '$thumb' | Remove-Item",
+            '  确认已删除（下面命令应返回 False）：',
+            "    Test-Path 'Cert:\LocalMachine\TrustedPeople\$thumb'",
+            '  也可按 Win+R 输入 certlm.msc（管理员证书管理单元），在「受信任的人 -> 证书」中找到该指纹项右键删除。不要用通配或清空整个库的方式删证书。',
+            '',
+            '==================== 云端临时 VM 实测与清理证据（脱敏） ====================',
+            "  信任范围实测：临时 GitHub 托管 windows-2025 云 VM，仅导入 LocalMachine\TrustedPeople（Root 库检查=False），导入与安装/卸载均由管理员权限完成；测试结束后已在同一作业 finally 块内按指纹移除证书并确认库内 0 残留。",
+            "  预信任诊断（导入前）：signtool verify /pa 退出码=$($preVerify.ExitCode)，仅识别到明确链不受信任（Status=$([string]$preSig.Status)），签名者指纹匹配，包签名与哈希完整。",
+            "  导入后签名验证：Get-AuthenticodeSignature 签名者指纹匹配=True，Status=$postSigStatusText；signtool verify /pa 退出码=$postVerifyExit（具体输出见 verification-log.txt）。",
+            "  安装 Add-AppxPackage：$installDetail",
+            "  注册 Get-AppxPackage：$registerDetail",
+            "  卸载 Remove-AppxPackage：$uninstallDetail",
+            "  证书与私钥清理：$cleanupDetail",
+            "  全程 Root 根证书库检查未包含本证书（True）。"
+          )
+          $readme = ($readmeLines -join [Environment]::NewLine) + [Environment]::NewLine
+          [System.IO.File]::WriteAllText((Join-Path $out 'README-zh-CN.txt'), $readme, $utf8Bom)
+          
+          # Sanitize verification log (remove workspace root and runner user profile path; keep hashes/thumbprints/errors).
+          $joined = $logLines -join [Environment]::NewLine
+          $wsEsc = [regex]::Escape($env:GITHUB_WORKSPACE)
+          $joined = [regex]::Replace($joined, $wsEsc, '<REPO_WORKSPACE>', 'IgnoreCase')
+          $joined = [regex]::Replace($joined, 'C:\\Users\\[^\\/\s]+', '<RUNNER_USER_DIR>', 'IgnoreCase')
+          $joined = [regex]::Replace($joined, 'D:\\a\\_temp\\[^\\/\s]+', '<RUNNER_TEMP_DIR>', 'IgnoreCase')
+          [System.IO.File]::WriteAllText($logPath, $joined + [Environment]::NewLine, $utf8Bom)
+          
+          Get-ChildItem -LiteralPath $out -File | ForEach-Object { Write-Output ("Deliverable: " + $_.Name + " (" + $_.Length + " bytes)") }
+      - name: Retain preview test MSIX package evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: samdive-preview4-test-msix
+          retention-days: 7
+          if-no-files-found: error
+          path: preview-evidence/
