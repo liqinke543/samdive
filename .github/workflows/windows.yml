@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/cross-app-check3']
+    branches: ['dev/windows-v1', 'dev/mainline-candidate-1']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/cross-app-check3' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/mainline-candidate-1') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -26,7 +26,7 @@ jobs:
         run: |
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
           $parents = @(git cat-file commit HEAD | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
-          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 1 -or $parents[0] -cne 'parent 25f1875d3329493d3be5aa688f4e30fd7e869656') { throw 'Unexpected parent' }
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 1 -or $parents[0] -cne 'parent 907875b6b02a246a1ee6eda81392fbcc0b7a5158') { throw 'Unexpected parent' }
           python -B Tests/audit.py
           if ($LASTEXITCODE) { throw 'Source audit failed' }
           # Normalize Windows path separators for the mutation fixture comparisons.
