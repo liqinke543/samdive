@@ -1,13 +1,13 @@
 name: Preview4 launch diagnostic comparison
 'on':
   push:
-    branches: ['dev/windows-v1-launch-diag1']
+    branches: ['dev/windows-v1-launch-diag2']
 permissions:
   contents: read
   actions: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag1' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag2' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -15,12 +15,15 @@ jobs:
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
       DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
       PYTHONUTF8: '1'
-      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Disable autocrlf before checkout so working-tree bytes equal git blobs
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
           submodules: false
           lfs: false
 
@@ -29,10 +32,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE) { throw 'Failed to set local core.autocrlf false' }
+          git -c core.autocrlf=false checkout-index -f -a
+          if ($LASTEXITCODE) { throw 'Failed to materialize index with core.autocrlf=false' }
+          python -B -c "import hashlib,subprocess; files=subprocess.check_output(['git','ls-files']).decode().splitlines(); bad=[f for f in files if hashlib.sha256(open(f,'rb').read()).digest()!=hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+f])).digest()]; assert not bad,bad; print('worktree bytes == git blobs for all', len(files), 'tracked files')"
+          if ($LASTEXITCODE) { throw 'Working tree differs from git blobs after exact checkout' }
+          $prevParent = '33b40522fafcccd9c5c1e4d47a2f028df74e9ab2'
           $fix5 = 'd782c6e0258313f179a050a22d752ef6aba02568'
-          $p = (git rev-parse HEAD~1).Trim()
-          if ($p -ne $fix5) { throw "Parent $p != fix5 $fix5" }
-          python -B -c "import hashlib,subprocess; lines=[l for l in open('Tests/lab/fix5.sha256',encoding='utf-8').read().splitlines() if l.strip()]; assert len(lines)==42,len(lines); bad=[rel for l in lines for sha,rel in [l.split('  ',1)] if hashlib.sha256(subprocess.check_output(['git','show','HEAD~1:'+rel])).hexdigest()!=sha]; assert not bad,bad; files=subprocess.check_output(['git','ls-tree','-r','--name-only','HEAD~1']).decode().splitlines(); assert len(files)==42 and set(files)=={l.split('  ',1)[1] for l in lines}; print('fix5 parent manifest verified: 42 files exact')"
+          $p1 = (git rev-parse HEAD~1).Trim()
+          if ($p1 -ne $prevParent) { throw "Parent $p1 != diag1 $prevParent" }
+          $p = (git rev-parse HEAD~2).Trim()
+          if ($p -ne $fix5) { throw "Grandparent $p != fix5 $fix5" }
+          python -B -c "import hashlib,subprocess; lines=[l for l in open('Tests/lab/fix5.sha256',encoding='utf-8').read().splitlines() if l.strip()]; assert len(lines)==42,len(lines); bad=[rel for l in lines for sha,rel in [l.split('  ',1)] if hashlib.sha256(subprocess.check_output(['git','show','d782c6e0258313f179a050a22d752ef6aba02568:'+rel])).hexdigest()!=sha]; assert not bad,bad; files=subprocess.check_output(['git','ls-tree','-r','--name-only','d782c6e0258313f179a050a22d752ef6aba02568']).decode().splitlines(); assert len(files)==42 and set(files)=={l.split('  ',1)[1] for l in lines}; print('fix5 parent manifest verified: 42 files exact')"
           if ($LASTEXITCODE) { throw 'fix5 manifest verification failed' }
           python -B -c "import hashlib; exp={'Tests/lab/Diagnostic-to-Candidate.patch':'2cb8245a1d3dceb5f5be2586c868d35fb0e614f4d456cb5639186240a7ba3ab6','Tests/lab/fix5.sha256':'3e8626777e357acd487ff2512ccea80f0d07d481da9b561bf239060c32849e40','Tests/StartupSmoke.md':'20657f9a2d7b6fa1a1c854942d5c56f094986971f00fc21c44607f290f6ebf65'}; bad=[k for k,v in exp.items() if hashlib.sha256(open(k,'rb').read()).hexdigest()!=v]; assert not bad,bad; print('hash pins verified')"
           if ($LASTEXITCODE) { throw 'Hash pin verification failed' }
@@ -267,6 +279,22 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/run-launch-diag.ps1') -OriginalMsix $env:ORIG_MSIX -OriginalCer $env:ORIG_CER -DiagUnsignedMsix $env:DIAG_UNSIGNED_MSIX -CandUnsignedMsix $env:CAND_UNSIGNED_MSIX -WorkDir (Join-Path $env:RUNNER_TEMP 'diag325-lab-work') -OutDir (Join-Path $env:GITHUB_WORKSPACE 'diag-evidence') -ResourceCheckJson $env:RESOURCE_CHECK_JSON -ReaderScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/etw-reader.ps1') -ChildScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/invoke-smoke-child.ps1') -OrigSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -DiagSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -CandSmokePath (Join-Path $env:CAND_SRC 'Tests/StartupSmoke.ps1')
           if ($LASTEXITCODE -ne 0) { throw "run-launch-diag failed hard gate with exit code $LASTEXITCODE (summary uploaded separately)" }
+
+      - name: Ensure minimal sanitized summary exists if diagnostic phase never wrote one
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'diag-evidence'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $j = Join-Path $dir 'summary.json'
+          $t = Join-Path $dir 'summary.txt'
+          if (-not (Test-Path -LiteralPath $j -PathType Leaf)) {
+            [ordered]@{ stage = 'pre-launch-diag-or-missing-json'; head_sha = $env:GITHUB_SHA; run_id = $env:GITHUB_RUN_ID; note = 'summary.json not produced by run-launch-diag.ps1; see job log for first error' } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $j -Encoding UTF8
+          }
+          if (-not (Test-Path -LiteralPath $t -PathType Leaf)) {
+            @("minimal fallback summary; run_id=$env:GITHUB_RUN_ID head=$env:GITHUB_SHA", 'summary.txt was not produced by run-launch-diag.ps1; first error is in job steps; sanitized metadata only') | Set-Content -LiteralPath $t -Encoding UTF8
+          }
 
       - name: Retain only sanitized diagnostic summary
         if: always()
