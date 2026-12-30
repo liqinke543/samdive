@@ -12,9 +12,17 @@ static class Program {
     [STAThread]
     static int Main(string[] args) {
         if (args is ["--test"]) return Regression.Run();
+        if (args is ["--test-lifecycle"]) {
+            try { return Lifecycle.Run().GetAwaiter().GetResult(); }
+            catch (ExitOrderFailure error) { Console.Error.WriteLine(error.Message); return 4; }
+        }
+        if (args is ["--fixture-peer" or "--fixture-parent",var fixturePipe,var fixtureTime] &&
+            long.TryParse(fixtureTime,out var fixtureEnd))
+            return Lifecycle.Peer(fixturePipe,fixtureEnd,args[0]=="--fixture-parent").GetAwaiter().GetResult();
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             return 2;
-        if (args is ["--observe"]) return Task.Run(ObserverHost.Child).GetAwaiter().GetResult();
+        if (args is ["--observe",var pipe,var time] && long.TryParse(time,out var until))
+            return Task.Run(()=>ObserverHost.Child(pipe,until)).GetAwaiter().GetResult();
         if (args is ["--orders"] or ["--draft"]) {
             bool source=args[0]=="--orders";
             var field=new TextBox {

@@ -14,7 +14,8 @@ static class Regression {
         public string A { get=>cell.Serialized(()=>source); set=>cell.Serialized(()=>{a++; return source=value;}); }
         public string B { get=>cell.Value; set=>cell.Edit(value); }
         public bool Input { get=>cell.Serialized(()=>input); set=>cell.Serialized(()=>{inputEpoch++; return input=value;}); }
-        public int Writes, Reads, Attempts, Selects, Values, Metadata;
+        public int Writes, Reads, Attempts, Selects, Values, Metadata, Grants, Commits;
+        public (int Reads,int Grants,int Commits) Counters => (Reads,Grants,Commits);
         public bool Tamper;
         public bool Cleared {get;set;}=true;
         public void Revoke() { }
@@ -26,8 +27,8 @@ static class Regression {
         public void Select(Role from,Role to) {
             cell.Serialized(()=>{ Snapshot(from); Selects++; return focused=to; });
         }
-        public Reading Read(Role role,Action check) {
-            var fence=new CallFence(check);
+        public Reading Read(Role role,Action check,long missionEnd) {
+            var fence=new CallFence(()=>{ check(); Grants++; });
             fence.Invoke(()=>{ Reads++; OnRead?.Invoke(); return 0; });
             var pair=fence.Invoke(()=>{ Metadata++; OnMetadata?.Invoke(); return Snapshot(Focused); });
             return fence.Invoke<Reading>(()=>{
@@ -39,7 +40,7 @@ static class Regression {
         public void Fill(WriteIntent intent,Action commit) {
             Attempts++;
             Before?.Invoke();
-            cell.Apply(intent,()=>Snapshot(Role.Draft),()=>A,commit,Checked);
+            cell.Apply(intent,()=>Snapshot(Role.Draft),()=>A,()=>{ commit(); Commits++; },Checked);
             Writes++;
             After?.Invoke();
         }
@@ -163,6 +164,7 @@ static class Regression {
         bool timeout=stage.StartsWith("timeout");
         var mission=new Mission(desk,Goal.Prepare,planner,_=>{},()=>Environment.TickCount64,
                                 timeout ? 1000 : 10000);
+        (int Reads,int Grants,int Commits) atStop=default;
         var work=mission.Run();
         try {
             if (!entered.Wait(2500) || mission.Run().GetAwaiter().GetResult())
@@ -171,12 +173,15 @@ static class Regression {
             var expected=stage=="submitted" ? Failure.Unknown : timeout ? Failure.Expired : Failure.Stopped;
             if (work.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() || mission.Reason!=expected)
                 throw new Exception("blocked "+stage);
+            atStop=desk.Counters;
+            var expectedCounts=stage=="submitted" ? (6,36,1) : stage.EndsWith("read") ? (1,1,0) : (0,0,0);
+            if (atStop!=expectedCounts) throw new Exception("unexpected authorizations "+stage);
         } finally {
             release.Set();
             answer.TrySetResult(new Proposal(ticket,"orders"));
         }
         if (!SpinWait.SpinUntil(()=>mission.Quiescent,3000) ||
-            desk.Writes!=(stage=="submitted" ? 1 : 0) || desk.Attempts!=desk.Writes ||
+            desk.Counters!=atStop || desk.Writes!=(stage=="submitted" ? 1 : 0) || desk.Attempts!=desk.Writes ||
             (stage.EndsWith("next") && desk.Selects!=0) ||
             (stage.EndsWith("read") && (desk.Reads!=1 || desk.Metadata!=0 || desk.Values!=0)) || mission.Run().GetAwaiter().GetResult())
             throw new Exception("late work "+stage);
@@ -191,6 +196,7 @@ static class Regression {
         else if (stage=="value") desk.OnValue=Block;
         else desk.Checked=Block;
         var mission=new Mission(desk,Goal.Prepare,Model(),_=>{},()=>Environment.TickCount64);
+        (int Reads,int Grants,int Commits) atStop=default;
         var work=mission.Run();
         bool stop=stage is "metadata" or "value" or "stop race";
         try {
@@ -205,9 +211,12 @@ static class Regression {
             }
             if (stop && work.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult())
                 throw new Exception("stop returned success");
+            atStop=desk.Counters;
+            var expectedCounts=stage=="metadata" ? (1,3,0) : stage=="value" ? (1,5,0) : (6,36,0);
+            if (atStop!=expectedCounts) throw new Exception("boundary authorizations "+stage);
         } finally { resume.Set(); }
         if (work.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() ||
-            !SpinWait.SpinUntil(()=>mission.Quiescent,3000) || desk.Writes!=0 || desk.B!="" ||
+            !SpinWait.SpinUntil(()=>mission.Quiescent,3000) || desk.Counters!=atStop || desk.Writes!=0 || desk.B!="" ||
             mission.Reason!=(stop ? Failure.Stopped : Failure.Changed) ||
             (stage=="metadata" && (desk.Metadata!=1 || desk.Values!=0)) ||
             (stage=="value" && (desk.Metadata!=1 || desk.Values!=1)) ||
