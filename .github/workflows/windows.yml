@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1-fix5']
+    branches: ['dev/cross-app-check2']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix5' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/cross-app-check2' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -25,6 +25,8 @@ jobs:
         shell: pwsh
         run: |
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          $parents = @(git cat-file commit HEAD | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 1 -or $parents[0] -cne 'parent d782c6e0258313f179a050a22d752ef6aba02568') { throw 'Unexpected parent' }
           python -B Tests/audit.py
           if ($LASTEXITCODE) { throw 'Source audit failed' }
           # Normalize Windows path separators for the mutation fixture comparisons.
@@ -32,6 +34,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Mutation checks failed' }
           python -B Tests/restart_model.py
           if ($LASTEXITCODE) { throw 'Restart model failed' }
+          python -B CrossApp/audit_cross.py
+          if ($LASTEXITCODE) { throw 'CrossApp source audit failed' }
           & ./Tests/Build.Tests.ps1
           & ./Tests/Package.Tests.ps1
       - name: Build and verify unsigned intermediate
@@ -53,5 +57,6 @@ jobs:
             Core/packages.lock.json
             Pilot/packages.lock.json
             Tests/packages.lock.json
+            CrossApp/packages.lock.json
             build/licenses.csv
             build/unsigned.sha256

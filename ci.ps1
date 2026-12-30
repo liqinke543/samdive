@@ -83,7 +83,7 @@ $gate=(Resolve-Path "$run/SamdiveGate.dll").Path
 $gateHash=(Get-FileHash $gate -Algorithm SHA256).Hash
 $common=@("-p:GateFile=$gate","-p:GateHash=$gateHash")+$artifacts
 
-$projects=@('Tests/Tests.csproj','Pilot/Pilot.csproj','App/Samdive.csproj')
+$projects=@('Tests/Tests.csproj','Pilot/Pilot.csproj','App/Samdive.csproj','CrossApp/CrossApp.csproj')
 $restore=@('--configfile','NuGet.Config','--use-lock-file','--no-http-cache','-p:DisableImplicitNuGetFallbackFolder=true','-p:NuGetAudit=true','-p:NuGetAuditMode=all','-p:TreatWarningsAsErrors=true','-p:Configuration=Release')+$common
 Invoke-Checked dotnet @('--version')
 foreach ($project in $projects) {
@@ -108,11 +108,11 @@ $env:NUGET_PACKAGES="$PSScriptRoot/$run/locked"
 foreach ($project in $projects) {
     Invoke-Checked dotnet (@('restore',$project,'--source',$feed,'--locked-mode','--force')+$restore)
 }
-foreach ($name in 'App','Core','Pilot','Tests') {
+foreach ($name in 'App','Core','Pilot','Tests','CrossApp') {
     if (!(Test-Path "$name/packages.lock.json" -PathType Leaf)) { throw "Missing lock: $name" }
 }
 foreach ($project in $projects) {
-    if ($project -like 'Tests/*') {
+    if ($project -like 'Tests/*' -or $project -eq 'CrossApp/CrossApp.csproj') {
         Invoke-Checked dotnet (@('build',$project,'-c','Release','--no-restore')+$common)
     } else {
         $destination=if($project -like 'Pilot/*'){"$stage/Pilot"}else{$stage}
@@ -139,6 +139,41 @@ foreach ($case in @('default','missing','altered')) {
     Invoke-Checked dotnet @("$probe/Tests.dll",$(if($case -eq 'default'){'--gate-default'}else{'--gate-refused'}))
 }
 Invoke-Checked dotnet @($test,(Resolve-Path "$stage/SamdiveGate.dll").Path)
+# Run only the synthetic entry point. Require a unique build output and exact count.
+$lab = @(Get-ChildItem -LiteralPath "$run/artifacts/bin/CrossApp" -File -Recurse -Filter CrossApp.dll)
+if ($lab.Count -ne 1) { throw 'Expected one CrossApp assembly' }
+function Test-CrossAppResult([int]$Code, [string]$OutText, [string]$ErrorText) {
+    return ($Code -eq 0 -and $ErrorText.Length -eq 0 -and
+        [string]::Equals($OutText, "PASS 34 synthetic cases`r`n", [StringComparison]::Ordinal))
+}
+$pass = "PASS 34 synthetic cases`r`n"
+if (!(Test-CrossAppResult 0 $pass '') -or
+    (Test-CrossAppResult 1 $pass '') -or
+    (Test-CrossAppResult 0 $pass 'error') -or
+    (Test-CrossAppResult 0 "PASS 20 synthetic cases`r`n" '') -or
+    (Test-CrossAppResult 0 ($pass+$pass) '') -or
+    (Test-CrossAppResult 0 '' '')) { throw 'CrossApp result check failed' }
+$start = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source)
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.ArgumentList.Add($lab[0].FullName)
+$start.ArgumentList.Add('--test')
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$child = [Diagnostics.Process]::Start($start)
+try {
+    $outTask = $child.StandardOutput.ReadToEndAsync()
+    $errTask = $child.StandardError.ReadToEndAsync()
+    if (!$child.WaitForExit(60000) -or
+        ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask), [int][Math]::Max(0L,60000L-$watch.ElapsedMilliseconds)) -or
+        $watch.ElapsedMilliseconds -ge 60000) { throw 'CrossApp timed out' }
+    if (!(Test-CrossAppResult $child.ExitCode $outTask.Result $errTask.Result)) { throw 'CrossApp synthetic checks failed' }
+    Write-Output $outTask.Result.TrimEnd()
+} finally {
+    if (!$child.HasExited) { $child.Kill($true) }
+    $child.Dispose()
+}
 & "$PSScriptRoot/Tests/Package.Tests.ps1"
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml
 if ($PreviousVersion -lt [version]'0.1.0.0' -or $PreviousVersion.Build -ge 65535) { throw 'Invalid previous version' }
