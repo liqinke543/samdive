@@ -1,0 +1,19 @@
+--- a/App/Samdive.csproj
++++ b/App/Samdive.csproj
+@@ -46,6 +46,8 @@
+     <Copy SourceFiles="@(_AppXbf->'$(PublishDir)%(Identity)')" DestinationFolder="$(_PriWork)\files"/>
+     <Error Condition="!Exists('$(PublishDir)Microsoft.UI.Xaml.Controls.pri')" Text="Missing self-contained WinUI Controls index."/>
+     <Copy SourceFiles="$(PublishDir)Microsoft.UI.Xaml.Controls.pri" DestinationFolder="$(_PriWork)\files"/>
++    <Copy SourceFiles="$(PublishDir)Microsoft.UI.pri" DestinationFolder="$(_PriWork)\files"/>
++    <Copy SourceFiles="$(PublishDir)Microsoft.WindowsAppRuntime.pri" DestinationFolder="$(_PriWork)\files"/>
+     <Exec Command="MakePri.exe createconfig /cf &quot;$(_PriWork)\config.xml&quot; /dq zh-CN"/>
+     <Exec Command="MakePri.exe new /pr &quot;$(_PriWork)\files&quot; /cf &quot;$(_PriWork)\config.xml&quot; /in &quot;$(_PriIdentity)&quot; /of &quot;$(_PriWork)\resources.pri&quot;"/>
+     <Copy SourceFiles="$(_PriWork)\resources.pri" DestinationFolder="$(PublishDir)"/>
+--- a/Tests/controls_map.py
++++ b/Tests/controls_map.py
+@@ -9,4 +9,4 @@
+-TRIAL='eb62740fdc3f5d506f1c6c555cf1664edc5d8b66a390156a15ee9fd913a6a188'
++TRIAL='f42b266afe6dd6084ebfa79e63436785d499e17ce04711b32393180fc0642d39'
+ OTHERS={'c03f12e03d1292c8223f7cd19258c5e892909c13157bd5433dcbd7a680ad9572',
+         'f1728d7d1bf9146e08e9eab54897d49fd7020e89008d7c258bd480b28c713cbf'}
+ APP='Samdive.Windows.Test'
