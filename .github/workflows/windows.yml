@@ -1,13 +1,13 @@
-name: Preview4 launch diagnostic comparison
+name: Preview4 launch diagnostic comparison diag3
 'on':
   push:
-    branches: ['dev/windows-v1-launch-diag2']
+    branches: ['dev/windows-v1-launch-diag3']
 permissions:
   contents: read
   actions: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag2' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag3' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -18,140 +18,222 @@ jobs:
     steps:
       - name: Disable autocrlf before checkout so working-tree bytes equal git blobs
         shell: pwsh
-        run: git config --global core.autocrlf false
+        run: |
+          git config --global core.autocrlf false
+          $gitCfgExit = $LASTEXITCODE
+          if ($gitCfgExit -ne 0) { throw "Failed to set global core.autocrlf false ($gitCfgExit)" }
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
 
-      - name: Verify fix5 lineage, manifests and static checks; build Candidate tree in runner temp
+      - name: Verify lineage, manifests, pins and static gates in fresh Diagnostic and Candidate roots
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
           git config --local core.autocrlf false
-          if ($LASTEXITCODE) { throw 'Failed to set local core.autocrlf false' }
+          $cfgExit = $LASTEXITCODE
+          if ($cfgExit -ne 0) { throw "Failed to set local core.autocrlf false ($cfgExit)" }
           git -c core.autocrlf=false checkout-index -f -a
-          if ($LASTEXITCODE) { throw 'Failed to materialize index with core.autocrlf=false' }
-          python -B -c "import hashlib,subprocess; files=subprocess.check_output(['git','ls-files']).decode().splitlines(); bad=[f for f in files if hashlib.sha256(open(f,'rb').read()).digest()!=hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+f])).digest()]; assert not bad,bad; print('worktree bytes == git blobs for all', len(files), 'tracked files')"
-          if ($LASTEXITCODE) { throw 'Working tree differs from git blobs after exact checkout' }
-          $prevParent = '33b40522fafcccd9c5c1e4d47a2f028df74e9ab2'
+          $coExit = $LASTEXITCODE
+          if ($coExit -ne 0) { throw "Failed to materialize index with core.autocrlf=false ($coExit)" }
+
+          python -B -c "import hashlib,subprocess; files=subprocess.check_output(['git','ls-files']).decode().splitlines(); assert len(files)==52,len(files); bad=[f for f in files if hashlib.sha256(open(f,'rb').read()).digest()!=hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+f])).digest()]; assert not bad,bad; print('worktree bytes == git blobs for all', len(files), 'tracked files')"
+          $wtExit = $LASTEXITCODE
+          if ($wtExit -ne 0) { throw "Working tree differs from git blobs or count != 52 (exit $wtExit)" }
+
+          $diag2 = '6fc176c0f1d874971909c222a1588be54a73479b'
+          $diag1 = '33b40522fafcccd9c5c1e4d47a2f028df74e9ab2'
           $fix5 = 'd782c6e0258313f179a050a22d752ef6aba02568'
           $p1 = (git rev-parse HEAD~1).Trim()
-          if ($p1 -ne $prevParent) { throw "Parent $p1 != diag1 $prevParent" }
-          $p = (git rev-parse HEAD~2).Trim()
-          if ($p -ne $fix5) { throw "Grandparent $p != fix5 $fix5" }
+          $r1Exit = $LASTEXITCODE
+          $p2 = (git rev-parse HEAD~2).Trim()
+          $r2Exit = $LASTEXITCODE
+          $p3 = (git rev-parse HEAD~3).Trim()
+          $r3Exit = $LASTEXITCODE
+          if ($r1Exit -ne 0 -or $r2Exit -ne 0 -or $r3Exit -ne 0) { throw 'Lineage rev-parse failed' }
+          if ($p1 -ne $diag2) { throw "Parent $p1 != diag2 $diag2" }
+          if ($p2 -ne $diag1) { throw "Grandparent $p2 != diag1 $diag1" }
+          if ($p3 -ne $fix5) { throw "Great-grandparent $p3 != fix5 $fix5" }
+
+          python -B -c "import subprocess; allow={'.github/workflows/windows.yml','Tests/audit.py','Tests/generated_entry.py','Tests/startup_resources.py'}; diff=set(subprocess.check_output(['git','diff','--name-only','HEAD~1','HEAD']).decode().splitlines()); assert diff==allow,(diff,allow); names=subprocess.check_output(['git','ls-files']).decode().splitlines(); unchanged=[n for n in names if n not in allow]; bad=[n for n in unchanged if subprocess.check_output(['git','rev-parse','HEAD:'+n]).strip()!=subprocess.check_output(['git','rev-parse','HEAD~1:'+n]).strip()]; assert not bad,bad; print('diff vs diag2 = 3 allowlisted Tests files + workflow only; all other', len(unchanged), 'tracked blobs identical to diag2')"
+          $diffExit = $LASTEXITCODE
+          if ($diffExit -ne 0) { throw "Overlay scope check vs diag2 failed ($diffExit)" }
+
           python -B -c "import hashlib,subprocess; lines=[l for l in open('Tests/lab/fix5.sha256',encoding='utf-8').read().splitlines() if l.strip()]; assert len(lines)==42,len(lines); bad=[rel for l in lines for sha,rel in [l.split('  ',1)] if hashlib.sha256(subprocess.check_output(['git','show','d782c6e0258313f179a050a22d752ef6aba02568:'+rel])).hexdigest()!=sha]; assert not bad,bad; files=subprocess.check_output(['git','ls-tree','-r','--name-only','d782c6e0258313f179a050a22d752ef6aba02568']).decode().splitlines(); assert len(files)==42 and set(files)=={l.split('  ',1)[1] for l in lines}; print('fix5 parent manifest verified: 42 files exact')"
-          if ($LASTEXITCODE) { throw 'fix5 manifest verification failed' }
-          python -B -c "import hashlib; exp={'Tests/lab/Diagnostic-to-Candidate.patch':'2cb8245a1d3dceb5f5be2586c868d35fb0e614f4d456cb5639186240a7ba3ab6','Tests/lab/fix5.sha256':'3e8626777e357acd487ff2512ccea80f0d07d481da9b561bf239060c32849e40','Tests/StartupSmoke.md':'20657f9a2d7b6fa1a1c854942d5c56f094986971f00fc21c44607f290f6ebf65'}; bad=[k for k,v in exp.items() if hashlib.sha256(open(k,'rb').read()).hexdigest()!=v]; assert not bad,bad; print('hash pins verified')"
-          if ($LASTEXITCODE) { throw 'Hash pin verification failed' }
+          $manExit = $LASTEXITCODE
+          if ($manExit -ne 0) { throw "fix5 manifest verification failed ($manExit)" }
 
-          python -B Tests/audit.py
-          if ($LASTEXITCODE) { throw 'Diagnostic Source audit failed' }
-          python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
-          if ($LASTEXITCODE) { throw 'Diagnostic Mutation checks failed' }
-          python -B Tests/restart_model.py
-          if ($LASTEXITCODE) { throw 'Diagnostic Restart model failed' }
-          & ./Tests/Build.Tests.ps1
-          & ./Tests/Package.Tests.ps1
+          python -B -c "import hashlib; exp={'Tests/lab/Diagnostic-to-Candidate.patch':'2cb8245a1d3dceb5f5be2586c868d35fb0e614f4d456cb5639186240a7ba3ab6','Tests/lab/fix5.sha256':'3e8626777e357acd487ff2512ccea80f0d07d481da9b561bf239060c32849e40','Tests/StartupSmoke.md':'20657f9a2d7b6fa1a1c854942d5c56f094986971f00fc21c44607f290f6ebf65'}; bad=[k for k,v in exp.items() if hashlib.sha256(open(k,'rb').read()).hexdigest()!=v]; assert not bad,bad; print('original 3 hash pins verified unchanged')"
+          $pinExit = $LASTEXITCODE
+          if ($pinExit -ne 0) { throw "Original hash pin verification failed ($pinExit)" }
 
-          $cand = Join-Path $env:RUNNER_TEMP 'candidate-src'
-          if (Test-Path -LiteralPath $cand) { throw 'candidate-src already exists' }
-          New-Item -ItemType Directory -Path $cand -Force | Out-Null
+          python -B -c "import hashlib; exp={'Tests/audit.py':'9fbe5da49e34d3e3470fc3a97be825c64b72ec424c923c2418a8139c4abcee8d','Tests/generated_entry.py':'a90289a2ae1b694c20d7c50d7a99846f85a730967018ba7651076f0008296806','Tests/startup_resources.py':'db0103376d9300f21484bb5fcbc5bd166c3eec774ae51807a64d268362c78142'}; bad=[k for k,v in exp.items() if hashlib.sha256(open(k,'rb').read()).hexdigest()!=v]; assert not bad,bad; print('3 allowlisted overlay pins verified')"
+          $ovExit = $LASTEXITCODE
+          if ($ovExit -ne 0) { throw "Overlay hash pin verification failed ($ovExit)" }
+
+          $rootsBase = Join-Path $env:RUNNER_TEMP 'diag3-src'
+          if (Test-Path -LiteralPath $rootsBase) { throw 'Fresh roots directory already exists' }
+          $diag = Join-Path $rootsBase 'Diagnostic'
+          $cand = Join-Path $rootsBase 'Candidate'
           $tracked = @(git ls-files)
-          foreach ($rel in $tracked) {
-              $dst = Join-Path $cand $rel
-              New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
-              Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $rel) -Destination $dst -Force
+          foreach ($root in @($diag, $cand)) {
+              foreach ($rel in $tracked) {
+                  $dst = Join-Path $root $rel
+                  New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+                  Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $rel) -Destination $dst -Force
+              }
           }
-          git init -q $cand
           $patchFile = Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/Diagnostic-to-Candidate.patch'
+          git -C $cand init -q
+          $initExit = $LASTEXITCODE
+          if ($initExit -ne 0) { throw "Candidate git init failed ($initExit)" }
           git -C $cand apply --check --whitespace=nowarn $patchFile
-          if ($LASTEXITCODE) { throw 'Patch git apply --check failed on diagnostic tree' }
+          $chkExit = $LASTEXITCODE
+          if ($chkExit -ne 0) { throw "Patch git apply --check failed on diagnostic tree ($chkExit)" }
           git -C $cand apply --whitespace=nowarn $patchFile
-          if ($LASTEXITCODE) { throw 'Patch git apply failed on diagnostic tree' }
+          $appExit = $LASTEXITCODE
+          if ($appExit -ne 0) { throw "Patch git apply failed on diagnostic tree ($appExit)" }
+
           $changed = @()
           foreach ($rel in $tracked) {
-              $h1 = (Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $rel) -Algorithm SHA256).Hash
+              $h1 = (Get-FileHash -LiteralPath (Join-Path $diag $rel) -Algorithm SHA256).Hash
               $h2 = (Get-FileHash -LiteralPath (Join-Path $cand $rel) -Algorithm SHA256).Hash
               if ($h1 -ne $h2) { $changed += $rel }
           }
           $expChanged = @('App/Desk.xaml','App/Desk.xaml.cs','Tests/audit.py','Tests/mutate.py')
           if (Compare-Object ($changed | Sort-Object) ($expChanged | Sort-Object)) { throw "Unexpected candidate diff files: $($changed -join ',')" }
-          if ((Get-FileHash (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1')).Hash -ne (Get-FileHash (Join-Path $cand 'Tests/StartupSmoke.ps1')).Hash) { throw 'StartupSmoke.ps1 differs between Diagnostic and Candidate' }
-          Write-Output "Candidate diff vs Diagnostic = 4 exact files: $($changed -join ', ') (candidate combines XAML default removal + index guard; not a single-cause proof)"
+          foreach ($sameRel in @('Tests/StartupSmoke.ps1','Tests/startup_resources.py','Tests/generated_entry.py')) {
+              if ((Get-FileHash (Join-Path $diag $sameRel)).Hash -ne (Get-FileHash (Join-Path $cand $sameRel)).Hash) { throw "$sameRel differs between Diagnostic and Candidate" }
+          }
+          Write-Output "Candidate diff vs Diagnostic = 4 exact files: $($changed -join ', ')"
 
-          Push-Location $cand
-          try {
-              python -B Tests/audit.py
-              if ($LASTEXITCODE) { throw 'Candidate Source audit failed' }
-              python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
-              if ($LASTEXITCODE) { throw 'Candidate Mutation checks failed' }
-              python -B Tests/restart_model.py
-              if ($LASTEXITCODE) { throw 'Candidate Restart model failed' }
-              & ./Tests/Build.Tests.ps1
-              & ./Tests/Package.Tests.ps1
-          } finally { Pop-Location }
+          foreach ($pair in @(@('Diagnostic',$diag), @('Candidate',$cand))) {
+              $label = $pair[0]
+              $root = $pair[1]
+              Push-Location -LiteralPath $root
+              try {
+                  python -B Tests/audit.py
+                  $aExit = $LASTEXITCODE
+                  if ($aExit -ne 0) { throw "$label Source audit failed ($aExit)" }
+                  python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
+                  $mExit = $LASTEXITCODE
+                  if ($mExit -ne 0) { throw "$label Mutation checks failed ($mExit)" }
+                  python -B Tests/restart_model.py
+                  $rmExit = $LASTEXITCODE
+                  if ($rmExit -ne 0) { throw "$label Restart model failed ($rmExit)" }
+                  & ./Tests/Build.Tests.ps1
+                  $bOk = $?
+                  $bExit = $LASTEXITCODE
+                  & ./Tests/Package.Tests.ps1
+                  $pOk = $?
+                  $pExit = $LASTEXITCODE
+                  if (!$bOk -or !$pOk -or $bExit -ne 0 -or $pExit -ne 0) { throw "$label PowerShell static gates failed ($bOk/$pOk exit $bExit/$pExit)" }
+              } finally { Pop-Location }
+          }
+
+          "DIAG_SRC=$diag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CAND_SRC=$cand" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build Diagnostic unsigned MSIX via unchanged ci.ps1
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Missing x64 MSVC' }
+          $vswhereExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhereExe -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vsExit = $LASTEXITCODE
+          if ($vsExit -ne 0 -or !$vs) { throw "Missing x64 MSVC (vswhere exit $vsExit)" }
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          Set-Location $env:GITHUB_WORKSPACE
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          Set-Location $env:DIAG_SRC
           & ./ci.ps1
-          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build') -Directory -Filter 'run-*')
+          $ciOk = $?
+          $ciExit = $LASTEXITCODE
+          if (!$ciOk -or $ciExit -ne 0) { throw "Diagnostic ci.ps1 failed (ok=$ciOk exit $ciExit)" }
+          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:DIAG_SRC 'build') -Directory -Filter 'run-*')
           if ($runs.Count -ne 1) { throw "Expected 1 Diagnostic run dir, got $($runs.Count)" }
           if (!(Test-Path -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -PathType Leaf)) { throw 'Diagnostic unsigned MSIX missing' }
+          $uSha = (Get-Content -LiteralPath (Join-Path $runs[0].FullName 'build/unsigned.sha256') -Raw -ErrorAction Stop).Trim()
+          $mSha = (Get-FileHash -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -Algorithm SHA256).Hash
+          if ($uSha -cne $mSha -and $uSha.ToLowerInvariant() -ne $mSha.ToLowerInvariant()) { throw 'Diagnostic unsigned.sha256 mismatch' }
+          Write-Output 'Diagnostic ci.ps1 succeeded; unsigned MSIX and digest verified'
           "DIAG_RUN_DIR=$($runs[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build Candidate unsigned MSIX via unchanged ci.ps1
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Missing x64 MSVC' }
+          $vswhereExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhereExe -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vsExit = $LASTEXITCODE
+          if ($vsExit -ne 0 -or !$vs) { throw "Missing x64 MSVC (vswhere exit $vsExit)" }
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
           Set-Location $env:CAND_SRC
           & ./ci.ps1
+          $ciOk = $?
+          $ciExit = $LASTEXITCODE
+          if (!$ciOk -or $ciExit -ne 0) { throw "Candidate ci.ps1 failed (ok=$ciOk exit $ciExit)" }
           $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:CAND_SRC 'build') -Directory -Filter 'run-*')
           if ($runs.Count -ne 1) { throw "Expected 1 Candidate run dir, got $($runs.Count)" }
           if (!(Test-Path -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -PathType Leaf)) { throw 'Candidate unsigned MSIX missing' }
+          $uSha = (Get-Content -LiteralPath (Join-Path $runs[0].FullName 'build/unsigned.sha256') -Raw -ErrorAction Stop).Trim()
+          $mSha = (Get-FileHash -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -Algorithm SHA256).Hash
+          if ($uSha.ToLowerInvariant() -ne $mSha.ToLowerInvariant()) { throw 'Candidate unsigned.sha256 mismatch' }
+          Write-Output 'Candidate ci.ps1 succeeded; unsigned MSIX and digest verified'
           "CAND_RUN_DIR=$($runs[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Fetch original artifact, verify hashes, repack 0.1.2.0 and run offline PRI/XBF checks
+      - name: Fetch original artifact, verify hashes, run provenance Csc capture and offline PRI/XBF gate
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $metaRaw = gh api repos/liqinke543/samdive/actions/artifacts/18226735212
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to query artifact 18226735212 metadata' }
-          $meta = $metaRaw | ConvertFrom-Json
-          if ($meta.expired -ne $false -or $meta.name -ne 'samdive-preview4-test-msix' -or $meta.size_in_bytes -ne 177064378) { throw "Artifact metadata mismatch: name=$($meta.name) expired=$($meta.expired) size=$($meta.size_in_bytes)" }
-
+          $PSNativeCommandUseErrorActionPreference = $false
           $work = Join-Path $env:RUNNER_TEMP 'diag325-offline'
+          if (Test-Path -LiteralPath $work) { throw 'diag325-offline work dir already exists' }
           New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $gateJsonPath = Join-Path $work 'resource-gate.json'
+          $lines = New-Object System.Collections.ArrayList
+          $results = [ordered]@{}
+
+          $vswhereExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhereExe -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vsExit = $LASTEXITCODE
+          if ($vsExit -ne 0 -or !$vs) { throw "vswhere failed ($vsExit)" }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+
+          $dotnetCmds = @(Get-Command dotnet -CommandType Application -ErrorAction Stop)
+          $dotnetExe = $dotnetCmds[0].Source
+          $pyCmdsAll = @(Get-Command python -CommandType Application -ErrorAction Stop)
+          $pythonExe = $pyCmdsAll[0].Source
+          Write-Output "tools resolved via Get-Command Application: dotnet and python present"
+
+          $metaRaw = gh api repos/liqinke543/samdive/actions/artifacts/18226735212
+          $ghExit = $LASTEXITCODE
+          if ($ghExit -ne 0) { throw "Failed to query artifact 18226735212 metadata ($ghExit)" }
+          $meta = $metaRaw | ConvertFrom-Json
+          if ($meta.expired -ne $false -or $meta.name -ne 'samdive-preview4-test-msix' -or $meta.size_in_bytes -ne 177064378) { throw "Artifact metadata mismatch" }
+
           $artZip = Join-Path $work 'artifact-18226735212.zip'
           & curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/liqinke543/samdive/actions/artifacts/18226735212/zip' -o $artZip
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $artZip)) { throw 'Artifact download via curl failed' }
+          $curlExit = $LASTEXITCODE
+          if ($curlExit -ne 0 -or !(Test-Path -LiteralPath $artZip -PathType Leaf)) { throw "Artifact download via curl failed ($curlExit)" }
           $outerSha = (Get-FileHash -LiteralPath $artZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          Write-Output "Original artifact zip downloaded: bytes=$((Get-Item $artZip).Length) sha256=$outerSha (expected 7679cb52851913c56683a300f336645881f02b2d00d9dcc6cfa313d12d064feb)"
+          if ($outerSha -ne '7679cb52851913c56683a300f336645881f02b2d00d9dcc6cfa313d12d064feb') { throw 'Outer artifact zip sha256 mismatch' }
+          Write-Output "Original artifact zip sha256 verified: $outerSha"
 
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $artDir = Join-Path $work 'artifact-unpacked'
           [System.IO.Compression.ZipFile]::ExtractToDirectory($artZip, $artDir)
           $msixList = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter '*.msix')
           $cerList = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter '*.cer')
-          if ($msixList.Count -ne 1 -or $cerList.Count -ne 1) { throw "Expected 1 msix and 1 cer in original artifact, got $($msixList.Count) / $($cerList.Count)" }
+          if ($msixList.Count -ne 1 -or $cerList.Count -ne 1) { throw 'Expected 1 msix and 1 cer in original artifact' }
           $origMsix = $msixList[0].FullName
           $origCer = $cerList[0].FullName
           if ((Get-FileHash -LiteralPath $origMsix -Algorithm SHA256).Hash -cne 'EB7847F844CEA16070495AA081B01E754D85A2EAA1A30E5B47862A70D65BD16E') { throw 'Original MSIX SHA256 mismatch' }
@@ -159,11 +241,10 @@ jobs:
           $sumsFiles = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter 'SHA256SUMS.txt')
           if ($sumsFiles.Count -ne 1) { throw 'SHA256SUMS.txt missing or multiple' }
           $sumsText = Get-Content -LiteralPath $sumsFiles[0].FullName -Raw
-          if ($sumsText -notmatch 'EB7847F844CEA16070495AA081B01E754D85A2EAA1A30E5B47862A70D65BD16E' -or $sumsText -notmatch 'CEA5282BE5E3CA68F4D327EB9F1ABDBCE6C3359382003A805F64F3D42F1742DF') { throw 'SHA256SUMS.txt does not list expected MSIX/CER hashes' }
+          if ($sumsText -notmatch 'EB7847F844CEA16070495AA081B01E754D85A2EAA1A30E5B47862A70D65BD16E' -or $sumsText -notmatch 'CEA5282BE5E3CA68F4D327EB9F1ABDBCE6C3359382003A805F64F3D42F1742DF') { throw 'SHA256SUMS.txt does not list expected hashes' }
           $origSig = Get-AuthenticodeSignature -FilePath $origMsix
           if ($origSig.SignerCertificate.Thumbprint.ToUpperInvariant() -ne '2218BCC081A21AD64F1EED01322A1A0AD5471047') { throw 'Original signer thumbprint mismatch' }
-          Write-Output 'Original package identity, MSIX/CER SHA256, SHA256SUMS.txt and signer thumbprint all verified; artifact not expired.'
-
+          Write-Output 'Original MSIX/CER SHA256, SHA256SUMS and signer thumbprint verified'
           "ORIG_MSIX=$origMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ORIG_CER=$origCer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -174,8 +255,11 @@ jobs:
               if ((Test-Path (Join-Path $b 'MakeAppx.exe')) -and (Test-Path (Join-Path $b 'MakePri.exe'))) { $sdkBin = $b; break }
           }
           if (!$sdkBin) { throw 'MakeAppx/MakePri missing' }
+          $env:Path = "$sdkBin;$env:Path"
           $makeappx = Join-Path $sdkBin 'MakeAppx.exe'
-          $makepri = Join-Path $sdkBin 'MakePri.exe'
+          $mpCmds = @(Get-Command MakePri.exe -CommandType Application -ErrorAction Stop)
+          $makepriResolved = $mpCmds[0].Source
+          if ($makepriResolved -ne (Join-Path $sdkBin 'MakePri.exe')) { throw 'MakePri resolution mismatch' }
 
           function Get-ZipEntrySha256([string]$ZipPath, [string]$EntryName) {
               $za = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
@@ -190,110 +274,347 @@ jobs:
                   return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
               } finally { $za.Dispose() }
           }
-
           $origRes = @{}
           foreach ($rn in @('App.xbf','Desk.xbf','resources.pri','Samdive.dll')) { $origRes[$rn] = Get-ZipEntrySha256 $origMsix $rn }
+          $results['original_outer_zip_sha256'] = $outerSha
+          $results['original_resource_sha256'] = $origRes
+          [void]$lines.Add("original_artifact_verified=True outer_zip_sha256=$outerSha")
 
-          $lines = New-Object System.Collections.ArrayList
-          [void]$lines.Add("original_artifact_meta_ok=True outer_zip_sha256=$outerSha outer_zip_matches_recorded=$($outerSha -eq '7679cb52851913c56683a300f336645881f02b2d00d9dcc6cfa313d12d064feb')")
-          $results = [ordered]@{ original_outer_zip_sha256 = $outerSha }
+          function Invoke-ResourceGate {
+              param([string]$InventoryPath, [string]$DumpXml, [string]$StageDir, [string]$UnpackDir, [string]$SrcRoot)
+              $ErrorActionPreference = 'Stop'
+              $PSNativeCommandUseErrorActionPreference = $false
+              $dumpExit = -999
+              $checkExit = $null
+              $checkRan = $false
+              $safeLines = @()
+              $filteredCount = 0
+              $reason = ''
+              $priPath = Join-Path $UnpackDir 'resources.pri'
+              if (!(Test-Path -LiteralPath $InventoryPath -PathType Leaf)) {
+                  return [pscustomobject]@{ GateResult = 1; DumpExit = -999; CheckExit = $null; CheckRan = $false; Lines = @(); FilteredCount = 0; Reason = 'skipped: final-csc.json missing'; PostSnapshotsOk = $false }
+              }
+              if (Test-Path -LiteralPath $DumpXml) {
+                  return [pscustomobject]@{ GateResult = 1; DumpExit = -998; CheckExit = $null; CheckRan = $false; Lines = @(); FilteredCount = 0; Reason = 'skipped: dump path not fresh'; PostSnapshotsOk = $false }
+              }
+              $mpLocal = @(Get-Command MakePri.exe -CommandType Application -ErrorAction Stop)[0].Source
+              & $mpLocal dump /if $priPath /dt detailed /of $dumpXml *> $null
+              $dumpExit = $LASTEXITCODE
+              if ($dumpExit -eq 0) {
+                  $pyLocal = @(Get-Command python -CommandType Application -ErrorAction Stop)[0].Source
+                  Push-Location -LiteralPath $SrcRoot
+                  try {
+                      $rawOut = @(& $pyLocal -B Tests/startup_resources.py --inputs $InventoryPath $DumpXml $StageDir $UnpackDir 2>&1)
+                      $checkExit = $LASTEXITCODE
+                      $checkRan = $true
+                  } finally { Pop-Location }
+                  $patterns = @(
+                      '^(App|Desk) unit \d+ gi [01] owners \d+ decl \d+ blocks \d+ initTokens \d+ loads \d+ guards \d+$',
+                      '^(App|Desk) units \d+ candidates \d+$',
+                      '^ms-appx:///(App|Desk)\.xaml$',
+                      '^Files/App\.xbf -> App\.xbf, Files/Desk\.xbf -> Desk\.xbf$',
+                      '^matching Microsoft\.UI\.Xaml\.pri files: \d+ root: (True|False)$',
+                      '^UNVERIFIED (App |Desk )?[A-Za-z][A-Za-z0-9 .,():/-]{0,90}$'
+                  )
+                  foreach ($l in $rawOut) {
+                      $s = ([string]$l).TrimEnd("`r")
+                      if ($s -match '\\' -or $s -match '^[A-Za-z]:') { $filteredCount++; continue }
+                      $ok = $false
+                      foreach ($p in $patterns) { if ($s -match $p) { $ok = $true; break } }
+                      if ($ok -and $s.Length -le 200) { $safeLines += $s } else { $filteredCount++ }
+                  }
+              } else {
+                  $reason = 'checker skipped: MakePri dump exit nonzero'
+              }
 
-          foreach ($pair in @(@('Diagnostic',$env:DIAG_RUN_DIR), @('Candidate',$env:CAND_RUN_DIR))) {
+              $postOk = $false
+              if (Test-Path -LiteralPath $InventoryPath -PathType Leaf) {
+                  try {
+                      $rows = @(Get-Content -LiteralPath $InventoryPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+                      $postOk = ($rows.Count -gt 0)
+                      foreach ($row in $rows) {
+                          if (!(Test-Path -LiteralPath $row.path -PathType Leaf)) { $postOk = $false; break }
+                          $h = (Get-FileHash -LiteralPath $row.path -Algorithm SHA256).Hash.ToLowerInvariant()
+                          if ($h -ne ([string]$row.sha256).ToLowerInvariant()) { $postOk = $false; break }
+                      }
+                  } catch { $postOk = $false }
+              }
+
+              $gr = 1
+              if ($dumpExit -eq 0 -and $checkRan -and $checkExit -eq 0 -and $postOk) { $gr = 0 }
+              elseif ($dumpExit -eq 0 -and $checkRan -and $checkExit -eq 2) { $gr = 2 }
+              if ($reason -eq '' -and $checkRan) { $reason = 'completed' }
+              return [pscustomobject]@{ GateResult = $gr; DumpExit = $dumpExit; CheckExit = $checkExit; CheckRan = $checkRan; Lines = $safeLines; FilteredCount = $filteredCount; Reason = $reason; PostSnapshotsOk = $postOk }
+          }
+
+          # Build StructuredLogger binlog reader once in runner temp
+          $readerStage = Join-Path $env:RUNNER_TEMP 'diag3-csc-reader'
+          if (Test-Path -LiteralPath $readerStage) { throw 'reader dir already exists' }
+          New-Item -ItemType Directory -Path (Join-Path $readerStage 'src') -Force | Out-Null
+          $readerProjPath = Join-Path $readerStage 'src/CscReader.csproj'
+          $readerProgPath = Join-Path $readerStage 'src/Program.cs'
+          $readerNugetCfgPath = Join-Path $readerStage 'NuGet.Config'
+          $readerOut = Join-Path $readerStage 'out'
+          $readerPkg = Join-Path $readerStage 'pkgs'
+          [IO.File]::WriteAllBytes($readerProjPath, [Convert]::FromBase64String('PFByb2plY3QgU2RrPSJNaWNyb3NvZnQuTkVULlNkayI+CiAgPFByb3BlcnR5R3JvdXA+CiAgICA8T3V0cHV0VHlwZT5FeGU8L091dHB1dFR5cGU+CiAgICA8VGFyZ2V0RnJhbWV3b3JrPm5ldDEwLjA8L1RhcmdldEZyYW1ld29yaz4KICAgIDxOdWxsYWJsZT5kaXNhYmxlPC9OdWxsYWJsZT4KICAgIDxJbXBsaWNpdFVzaW5ncz5kaXNhYmxlPC9JbXBsaWNpdFVzaW5ncz4KICAgIDxMYW5nVmVyc2lvbj5sYXRlc3Q8L0xhbmdWZXJzaW9uPgogICAgPERldGVybWluaXN0aWM+dHJ1ZTwvRGV0ZXJtaW5pc3RpYz4KICA8L1Byb3BlcnR5R3JvdXA+CiAgPEl0ZW1Hcm91cD4KICAgIDxQYWNrYWdlUmVmZXJlbmNlIEluY2x1ZGU9Ik1TQnVpbGQuU3RydWN0dXJlZExvZ2dlciIgVmVyc2lvbj0iMi4zLjI4NSIgLz4KICA8L0l0ZW1Hcm91cD4KPC9Qcm9qZWN0Pgo='))
+          [IO.File]::WriteAllBytes($readerProgPath, [Convert]::FromBase64String('dXNpbmcgU3lzdGVtOwp1c2luZyBTeXN0ZW0uQ29sbGVjdGlvbnMuR2VuZXJpYzsKdXNpbmcgU3lzdGVtLklPOwp1c2luZyBTeXN0ZW0uTGlucTsKdXNpbmcgU3lzdGVtLlNlY3VyaXR5LkNyeXB0b2dyYXBoeTsKdXNpbmcgU3lzdGVtLlRleHQuSnNvbjsKdXNpbmcgTWljcm9zb2Z0LkJ1aWxkLkxvZ2dpbmcuU3RydWN0dXJlZExvZ2dlcjsKCmludGVybmFsIHN0YXRpYyBjbGFzcyBQcm9ncmFtCnsKICAgIHByaXZhdGUgc3RhdGljIHZvaWQgQ29sbGVjdChUcmVlTm9kZSBub2RlLCBMaXN0PEJhc2VOb2RlPiBhY2MpCiAgICB7CiAgICAgICAgYWNjLkFkZChub2RlKTsKICAgICAgICBpZiAobm9kZS5IYXNDaGlsZHJlbikKICAgICAgICB7CiAgICAgICAgICAgIGZvcmVhY2ggKHZhciBjIGluIG5vZGUuQ2hpbGRyZW4pCiAgICAgICAgICAgIHsKICAgICAgICAgICAgICAgIGlmIChjIGlzIFRyZWVOb2RlIHRuKSBDb2xsZWN0KHRuLCBhY2MpOwogICAgICAgICAgICB9CiAgICAgICAgfQogICAgfQoKICAgIHByaXZhdGUgc3RhdGljIHN0cmluZyBTaGEyNTZGaWxlKHN0cmluZyBwKQogICAgewogICAgICAgIHVzaW5nICh2YXIgcyA9IEZpbGUuT3BlblJlYWQocCkpCiAgICAgICAgdXNpbmcgKHZhciBoID0gU0hBMjU2LkNyZWF0ZSgpKQogICAgICAgICAgICByZXR1cm4gQ29udmVydC5Ub0hleFN0cmluZyhoLkNvbXB1dGVIYXNoKHMpKS5Ub0xvd2VySW52YXJpYW50KCk7CiAgICB9CgogICAgcHJpdmF0ZSBzdGF0aWMgc3RyaW5nIFNoYTI1NlRleHQoc3RyaW5nIHMpCiAgICB7CiAgICAgICAgdXNpbmcgKHZhciBoID0gU0hBMjU2LkNyZWF0ZSgpKQogICAgICAgICAgICByZXR1cm4gQ29udmVydC5Ub0hleFN0cmluZyhoLkNvbXB1dGVIYXNoKFN5c3RlbS5UZXh0LkVuY29kaW5nLlVURjguR2V0Qnl0ZXMocyA/PyAiIikpKS5Ub0xvd2VySW52YXJpYW50KCk7CiAgICB9CgogICAgcHJpdmF0ZSBzdGF0aWMgaW50IE1haW4oc3RyaW5nW10gYXJncykKICAgIHsKICAgICAgICB0cnkKICAgICAgICB7CiAgICAgICAgICAgIGlmIChhcmdzLkxlbmd0aCAhPSA0KSByZXR1cm4gMTA7CiAgICAgICAgICAgIHN0cmluZyBiaW5sb2cgPSBhcmdzWzBdOwogICAgICAgICAgICBzdHJpbmcgcHJvdlJvb3QgPSBQYXRoLkdldEZ1bGxQYXRoKGFyZ3NbMV0pOwogICAgICAgICAgICBzdHJpbmcgcHJvdlB1Ymxpc2ggPSBQYXRoLkdldEZ1bGxQYXRoKGFyZ3NbMl0pOwogICAgICAgICAgICBzdHJpbmcgb3V0V29yayA9IFBhdGguR2V0RnVsbFBhdGgoYXJnc1szXSk7CiAgICAgICAgICAgIERpcmVjdG9yeS5DcmVhdGVEaXJlY3Rvcnkob3V0V29yayk7CgogICAgICAgICAgICB2YXIgYnVpbGQgPSBCaW5hcnlMb2cuUmVhZEJ1aWxkKGJpbmxvZyk7CiAgICAgICAgICAgIGJ1aWxkLldhaXRGb3JCYWNrZ3JvdW5kVGFza3MoKTsKCiAgICAgICAgICAgIHZhciBhbGwgPSBuZXcgTGlzdDxCYXNlTm9kZT4oKTsKICAgICAgICAgICAgQ29sbGVjdChidWlsZCwgYWxsKTsKICAgICAgICAgICAgdmFyIGNzY1Rhc2tzID0gYWxsLk9mVHlwZTxUYXNrPigpLldoZXJlKHQgPT4gc3RyaW5nLkVxdWFscyh0Lk5hbWUsICJDc2MiLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWwpKS5Ub0xpc3QoKTsKCiAgICAgICAgICAgIHN0cmluZyByb290UHJlZml4ID0gcHJvdlJvb3QuVHJpbUVuZChQYXRoLkRpcmVjdG9yeVNlcGFyYXRvckNoYXIpICsgUGF0aC5EaXJlY3RvcnlTZXBhcmF0b3JDaGFyOwogICAgICAgICAgICBzdHJpbmcgZXhwZWN0ZWRQcm9qID0gUGF0aC5HZXRGdWxsUGF0aChQYXRoLkNvbWJpbmUocHJvdlJvb3QsICJBcHAiLCAiU2FtZGl2ZS5jc3Byb2oiKSk7CiAgICAgICAgICAgIHN0cmluZyBwcm9qRGlyID0gUGF0aC5HZXREaXJlY3RvcnlOYW1lKGV4cGVjdGVkUHJvaik7CgogICAgICAgICAgICB2YXIgbWF0Y2hlZCA9IG5ldyBMaXN0PFR1cGxlPExpc3Q8c3RyaW5nPiwgc3RyaW5nLCBzdHJpbmcsIERpY3Rpb25hcnk8c3RyaW5nLCBMaXN0PHN0cmluZz4+Pj4oKTsKCiAgICAgICAgICAgIGZvcmVhY2ggKHZhciB0IGluIGNzY1Rhc2tzKQogICAgICAgICAgICB7CiAgICAgICAgICAgICAgICB2YXIgcHJvaiA9IHQuR2V0TmVhcmVzdFBhcmVudDxQcm9qZWN0PigpOwogICAgICAgICAgICAgICAgaWYgKHByb2ogPT0gbnVsbCB8fCBzdHJpbmcuSXNOdWxsT3JFbXB0eShwcm9qLlByb2plY3RGaWxlKSkgY29udGludWU7CiAgICAgICAgICAgICAgICBpZiAoIXN0cmluZy5FcXVhbHMoUGF0aC5HZXRGdWxsUGF0aChwcm9qLlByb2plY3RGaWxlKSwgZXhwZWN0ZWRQcm9qLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSkgY29udGludWU7CiAgICAgICAgICAgICAgICBpZiAoIXN0cmluZy5Jc051bGxPckVtcHR5KHByb2ouQ29uZmlndXJhdGlvbikgJiYgIXN0cmluZy5FcXVhbHMocHJvai5Db25maWd1cmF0aW9uLCAiUmVsZWFzZSIsIFN0cmluZ0NvbXBhcmlzb24uT3JkaW5hbElnbm9yZUNhc2UpKSBjb250aW51ZTsKCiAgICAgICAgICAgICAgICBpZiAocHJvai5HbG9iYWxQcm9wZXJ0aWVzICE9IG51bGwpCiAgICAgICAgICAgICAgICB7CiAgICAgICAgICAgICAgICAgICAgc3RyaW5nIGR0OwogICAgICAgICAgICAgICAgICAgIGlmIChwcm9qLkdsb2JhbFByb3BlcnRpZXMuVHJ5R2V0VmFsdWUoIkRlc2lnblRpbWVCdWlsZCIsIG91dCBkdCkgJiYgc3RyaW5nLkVxdWFscyhkdCwgInRydWUiLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSkgY29udGludWU7CiAgICAgICAgICAgICAgICAgICAgc3RyaW5nIHNrOwogICAgICAgICAgICAgICAgICAgIGlmIChwcm9qLkdsb2JhbFByb3BlcnRpZXMuVHJ5R2V0VmFsdWUoIlNraXBDb21waWxlckV4ZWN1dGlvbiIsIG91dCBzaykgJiYgc3RyaW5nLkVxdWFscyhzaywgInRydWUiLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSkgY29udGludWU7CiAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgdmFyIHBhcmFtRm9sZGVyID0gdC5DaGlsZHJlbi5PZlR5cGU8Rm9sZGVyPigpLkZpcnN0T3JEZWZhdWx0KGYgPT4gc3RyaW5nLkVxdWFscyhmLk5hbWUsICJQYXJhbWV0ZXJzIiwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsKSk7CiAgICAgICAgICAgICAgICBpZiAocGFyYW1Gb2xkZXIgPT0gbnVsbCB8fCAhcGFyYW1Gb2xkZXIuSGFzQ2hpbGRyZW4pIGNvbnRpbnVlOwoKICAgICAgICAgICAgICAgIHZhciBhbGxQYXJhbXMgPSBuZXcgRGljdGlvbmFyeTxzdHJpbmcsIExpc3Q8c3RyaW5nPj4oU3RyaW5nQ29tcGFyZXIuT3JkaW5hbCk7CiAgICAgICAgICAgICAgICBmb3JlYWNoICh2YXIgY2hpbGQgaW4gcGFyYW1Gb2xkZXIuQ2hpbGRyZW4pCiAgICAgICAgICAgICAgICB7CiAgICAgICAgICAgICAgICAgICAgaWYgKGNoaWxkIGlzIE5hbWVWYWx1ZU5vZGUgbnYpCiAgICAgICAgICAgICAgICAgICAgewogICAgICAgICAgICAgICAgICAgICAgICBzdHJpbmcga2V5ID0gbnYuTmFtZTsKICAgICAgICAgICAgICAgICAgICAgICAgc3RyaW5nIGFsdCA9IChjaGlsZCBpcyBUYXNrUGFyYW1ldGVyUHJvcGVydHkgdHBwICYmIHRwcC5QYXJhbWV0ZXJOYW1lICE9IG51bGwpID8gdHBwLlBhcmFtZXRlck5hbWUgOiBudWxsOwogICAgICAgICAgICAgICAgICAgICAgICBpZiAoa2V5ICE9IG51bGwgJiYgIWFsbFBhcmFtcy5Db250YWluc0tleShrZXkpKSBhbGxQYXJhbXNba2V5XSA9IG5ldyBMaXN0PHN0cmluZz4geyBudi5WYWx1ZSA/PyAiIiB9OwogICAgICAgICAgICAgICAgICAgICAgICBpZiAoYWx0ICE9IG51bGwgJiYgIWFsbFBhcmFtcy5Db250YWluc0tleShhbHQpKSBhbGxQYXJhbXNbYWx0XSA9IG5ldyBMaXN0PHN0cmluZz4geyBudi5WYWx1ZSA/PyAiIiB9OwogICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgICAgICBlbHNlIGlmIChjaGlsZCBpcyBQYXJhbWV0ZXIgcCkKICAgICAgICAgICAgICAgICAgICB7CiAgICAgICAgICAgICAgICAgICAgICAgIHZhciB2YWxzID0gcC5DaGlsZHJlbi5PZlR5cGU8SXRlbT4oKS5TZWxlY3QoaSA9PiBpLlRleHQgPz8gIiIpLlRvTGlzdCgpOwogICAgICAgICAgICAgICAgICAgICAgICBpZiAocC5OYW1lICE9IG51bGwpIGFsbFBhcmFtc1twLk5hbWVdID0gdmFsczsKICAgICAgICAgICAgICAgICAgICAgICAgaWYgKHAuUGFyYW1ldGVyTmFtZSAhPSBudWxsICYmICFhbGxQYXJhbXMuQ29udGFpbnNLZXkocC5QYXJhbWV0ZXJOYW1lKSkgYWxsUGFyYW1zW3AuUGFyYW1ldGVyTmFtZV0gPSB2YWxzOwogICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0KCiAgICAgICAgICAgICAgICBMaXN0PHN0cmluZz4gc291cmNlczsKICAgICAgICAgICAgICAgIGlmICghYWxsUGFyYW1zLlRyeUdldFZhbHVlKCJTb3VyY2VzIiwgb3V0IHNvdXJjZXMpIHx8IHNvdXJjZXMgPT0gbnVsbCB8fCBzb3VyY2VzLkNvdW50ID09IDApIGNvbnRpbnVlOwogICAgICAgICAgICAgICAgTGlzdDxzdHJpbmc+IG91dEFzbUxpc3Q7CiAgICAgICAgICAgICAgICBzdHJpbmcgb3V0cHV0QXNzZW1ibHkgPSBudWxsOwogICAgICAgICAgICAgICAgaWYgKGFsbFBhcmFtcy5UcnlHZXRWYWx1ZSgiT3V0cHV0QXNzZW1ibHkiLCBvdXQgb3V0QXNtTGlzdCkgJiYgb3V0QXNtTGlzdCAhPSBudWxsICYmIG91dEFzbUxpc3QuQ291bnQgPiAwKSBvdXRwdXRBc3NlbWJseSA9IG91dEFzbUxpc3RbMF07CiAgICAgICAgICAgICAgICBpZiAoc3RyaW5nLklzTnVsbE9yV2hpdGVTcGFjZShvdXRwdXRBc3NlbWJseSkpIGNvbnRpbnVlOwogICAgICAgICAgICAgICAgaWYgKCFzdHJpbmcuRXF1YWxzKFBhdGguR2V0RmlsZU5hbWUob3V0cHV0QXNzZW1ibHkpLCAiU2FtZGl2ZS5kbGwiLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSkgY29udGludWU7CgogICAgICAgICAgICAgICAgc3RyaW5nIG91dEFzbUZ1bGwgPSBQYXRoLklzUGF0aFJvb3RlZChvdXRwdXRBc3NlbWJseSkgPyBQYXRoLkdldEZ1bGxQYXRoKG91dHB1dEFzc2VtYmx5KSA6IFBhdGguR2V0RnVsbFBhdGgoUGF0aC5Db21iaW5lKHByb2pEaXIsIG91dHB1dEFzc2VtYmx5KSk7CiAgICAgICAgICAgICAgICB2YXIgc2VncyA9IG91dEFzbUZ1bGwuU3BsaXQoUGF0aC5EaXJlY3RvcnlTZXBhcmF0b3JDaGFyLCBQYXRoLkFsdERpcmVjdG9yeVNlcGFyYXRvckNoYXIpOwogICAgICAgICAgICAgICAgaWYgKHNlZ3MuQW55KHMgPT4gc3RyaW5nLkVxdWFscyhzLCAicmVmIiwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsSWdub3JlQ2FzZSkgfHwgc3RyaW5nLkVxdWFscyhzLCAicmVmaW50IiwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsSWdub3JlQ2FzZSkpKSBjb250aW51ZTsKICAgICAgICAgICAgICAgIGlmICghb3V0QXNtRnVsbC5TdGFydHNXaXRoKHJvb3RQcmVmaXgsIFN0cmluZ0NvbXBhcmlzb24uT3JkaW5hbElnbm9yZUNhc2UpKSBjb250aW51ZTsKCiAgICAgICAgICAgICAgICB2YXIgcmVzb2x2ZWRTb3VyY2VzID0gbmV3IExpc3Q8c3RyaW5nPigpOwogICAgICAgICAgICAgICAgYm9vbCBiYWQgPSBmYWxzZTsKICAgICAgICAgICAgICAgIGZvcmVhY2ggKHZhciBzIGluIHNvdXJjZXMpCiAgICAgICAgICAgICAgICB7CiAgICAgICAgICAgICAgICAgICAgaWYgKHN0cmluZy5Jc051bGxPcldoaXRlU3BhY2UocykpIHsgYmFkID0gdHJ1ZTsgYnJlYWs7IH0KICAgICAgICAgICAgICAgICAgICBzdHJpbmcgZnVsbCA9IFBhdGguSXNQYXRoUm9vdGVkKHMpID8gUGF0aC5HZXRGdWxsUGF0aChzKSA6IFBhdGguR2V0RnVsbFBhdGgoUGF0aC5Db21iaW5lKHByb2pEaXIsIHMpKTsKICAgICAgICAgICAgICAgICAgICBpZiAoIWZ1bGwuU3RhcnRzV2l0aChyb290UHJlZml4LCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSkgeyBiYWQgPSB0cnVlOyBicmVhazsgfQogICAgICAgICAgICAgICAgICAgIHJlc29sdmVkU291cmNlcy5BZGQoZnVsbCk7CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICBpZiAoYmFkKSBjb250aW51ZTsKICAgICAgICAgICAgICAgIGlmICghcmVzb2x2ZWRTb3VyY2VzLkFueShmID0+IHN0cmluZy5FcXVhbHMoUGF0aC5HZXRGaWxlTmFtZShmKSwgIkFwcC5nLmNzIiwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsSWdub3JlQ2FzZSkpKSBjb250aW51ZTsKICAgICAgICAgICAgICAgIGlmICghcmVzb2x2ZWRTb3VyY2VzLkFueShmID0+IHN0cmluZy5FcXVhbHMoUGF0aC5HZXRGaWxlTmFtZShmKSwgIkRlc2suZy5jcyIsIFN0cmluZ0NvbXBhcmlzb24uT3JkaW5hbElnbm9yZUNhc2UpKSkgY29udGludWU7CgogICAgICAgICAgICAgICAgc3RyaW5nIGRjID0gIiI7CiAgICAgICAgICAgICAgICBMaXN0PHN0cmluZz4gZGNMaXN0OwogICAgICAgICAgICAgICAgaWYgKGFsbFBhcmFtcy5UcnlHZXRWYWx1ZSgiRGVmaW5lQ29uc3RhbnRzIiwgb3V0IGRjTGlzdCkgJiYgZGNMaXN0ICE9IG51bGwpIGRjID0gc3RyaW5nLkpvaW4oIjsiLCBkY0xpc3QpOwoKICAgICAgICAgICAgICAgIG1hdGNoZWQuQWRkKFR1cGxlLkNyZWF0ZShyZXNvbHZlZFNvdXJjZXMsIGRjLCBvdXRBc21GdWxsLCBhbGxQYXJhbXMpKTsKICAgICAgICAgICAgfQoKICAgICAgICAgICAgaWYgKG1hdGNoZWQuQ291bnQgIT0gMSkKICAgICAgICAgICAgewogICAgICAgICAgICAgICAgRmlsZS5Xcml0ZUFsbFRleHQoUGF0aC5Db21iaW5lKG91dFdvcmssICJyZWFkZXItc3RhdHVzLmpzb24iKSwgSnNvblNlcmlhbGl6ZXIuU2VyaWFsaXplKG5ldyB7IG9rID0gZmFsc2UsIHRvdGFsX2NzYyA9IGNzY1Rhc2tzLkNvdW50LCBtYXRjaGVkID0gbWF0Y2hlZC5Db3VudCB9KSk7CiAgICAgICAgICAgICAgICBDb25zb2xlLldyaXRlTGluZSgiY3NjX3Rhc2tzX3RvdGFsPSIgKyBjc2NUYXNrcy5Db3VudCArICIgbWF0Y2hlZD0iICsgbWF0Y2hlZC5Db3VudCk7CiAgICAgICAgICAgICAgICByZXR1cm4gMTE7CiAgICAgICAgICAgIH0KCiAgICAgICAgICAgIHZhciBtID0gbWF0Y2hlZFswXTsKICAgICAgICAgICAgdmFyIHNvdXJjZXNMaXN0ID0gbS5JdGVtMTsKICAgICAgICAgICAgc3RyaW5nIHNuYXBSb290ID0gUGF0aC5Db21iaW5lKG91dFdvcmssICJzbmFwIik7CiAgICAgICAgICAgIERpcmVjdG9yeS5DcmVhdGVEaXJlY3Rvcnkoc25hcFJvb3QpOwogICAgICAgICAgICB2YXIgaW52ID0gbmV3IExpc3Q8RGljdGlvbmFyeTxzdHJpbmcsIHN0cmluZz4+KCk7CiAgICAgICAgICAgIGZvciAoaW50IGkgPSAwOyBpIDwgc291cmNlc0xpc3QuQ291bnQ7IGkrKykKICAgICAgICAgICAgewogICAgICAgICAgICAgICAgc3RyaW5nIHNyYyA9IHNvdXJjZXNMaXN0W2ldOwogICAgICAgICAgICAgICAgc3RyaW5nIG9yaWdIYXNoID0gU2hhMjU2RmlsZShzcmMpOwogICAgICAgICAgICAgICAgc3RyaW5nIHN1YiA9IFBhdGguQ29tYmluZShzbmFwUm9vdCwgInMiICsgaS5Ub1N0cmluZygiRDQiLCBTeXN0ZW0uR2xvYmFsaXphdGlvbi5DdWx0dXJlSW5mby5JbnZhcmlhbnRDdWx0dXJlKSk7CiAgICAgICAgICAgICAgICBEaXJlY3RvcnkuQ3JlYXRlRGlyZWN0b3J5KHN1Yik7CiAgICAgICAgICAgICAgICBzdHJpbmcgZHN0ID0gUGF0aC5Db21iaW5lKHN1YiwgUGF0aC5HZXRGaWxlTmFtZShzcmMpKTsKICAgICAgICAgICAgICAgIEZpbGUuQ29weShzcmMsIGRzdCwgZmFsc2UpOwogICAgICAgICAgICAgICAgc3RyaW5nIGRzdEhhc2ggPSBTaGEyNTZGaWxlKGRzdCk7CiAgICAgICAgICAgICAgICBzdHJpbmcgYWZ0ZXJIYXNoID0gU2hhMjU2RmlsZShzcmMpOwogICAgICAgICAgICAgICAgaWYgKGRzdEhhc2ggIT0gb3JpZ0hhc2ggfHwgYWZ0ZXJIYXNoICE9IG9yaWdIYXNoKSB0aHJvdyBuZXcgSW52YWxpZE9wZXJhdGlvbkV4Y2VwdGlvbigic25hcHNob3QgY2hhbmdlZCBkdXJpbmcgY2FwdHVyZSIpOwogICAgICAgICAgICAgICAgaW52LkFkZChuZXcgRGljdGlvbmFyeTxzdHJpbmcsIHN0cmluZz4geyB7ICJwYXRoIiwgZHN0IH0sIHsgInNoYTI1NiIsIGRzdEhhc2ggfSB9KTsKICAgICAgICAgICAgfQogICAgICAgICAgICBGaWxlLldyaXRlQWxsVGV4dChQYXRoLkNvbWJpbmUob3V0V29yaywgImZpbmFsLWNzYy5qc29uIiksIEpzb25TZXJpYWxpemVyLlNlcmlhbGl6ZShpbnYpKTsKCiAgICAgICAgICAgIHN0cmluZyBvdXRBc21SZXNvbHZlZCA9IG0uSXRlbTM7CiAgICAgICAgICAgIGlmICghRmlsZS5FeGlzdHMob3V0QXNtUmVzb2x2ZWQpKQogICAgICAgICAgICB7CiAgICAgICAgICAgICAgICBzdHJpbmcgYXJ0Um9vdCA9IFBhdGguQ29tYmluZShwcm92Um9vdCwgIi5wcm92LWFydGlmYWN0cyIpOwogICAgICAgICAgICAgICAgdmFyIGNhbmRGaWxlcyA9IERpcmVjdG9yeS5FbnVtZXJhdGVGaWxlcyhhcnRSb290LCAiU2FtZGl2ZS5kbGwiLCBTZWFyY2hPcHRpb24uQWxsRGlyZWN0b3JpZXMpCiAgICAgICAgICAgICAgICAgICAgLldoZXJlKGYgPT4gZi5JbmRleE9mKFBhdGguRGlyZWN0b3J5U2VwYXJhdG9yQ2hhciArICJiaW4iICsgUGF0aC5EaXJlY3RvcnlTZXBhcmF0b3JDaGFyLCBTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSA8IDAKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAmJiBmLkluZGV4T2YoUGF0aC5EaXJlY3RvcnlTZXBhcmF0b3JDaGFyICsgInJlZiIgKyBQYXRoLkRpcmVjdG9yeVNlcGFyYXRvckNoYXIsIFN0cmluZ0NvbXBhcmlzb24uT3JkaW5hbElnbm9yZUNhc2UpIDwgMAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICYmIGYuSW5kZXhPZihQYXRoLkRpcmVjdG9yeVNlcGFyYXRvckNoYXIgKyAicmVmaW50IiArIFBhdGguRGlyZWN0b3J5U2VwYXJhdG9yQ2hhciwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsSWdub3JlQ2FzZSkgPCAwCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgJiYgZi5JbmRleE9mKFBhdGguRGlyZWN0b3J5U2VwYXJhdG9yQ2hhciArICJwdWJsaXNoIiArIFBhdGguRGlyZWN0b3J5U2VwYXJhdG9yQ2hhciwgU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsSWdub3JlQ2FzZSkgPCAwKQogICAgICAgICAgICAgICAgICAgIC5Ub0xpc3QoKTsKICAgICAgICAgICAgICAgIGlmIChjYW5kRmlsZXMuQ291bnQgIT0gMSkgeyBDb25zb2xlLldyaXRlTGluZSgib3V0cHV0YXNtX2NhbmRpZGF0ZV9jb3VudD0iICsgY2FuZEZpbGVzLkNvdW50KTsgcmV0dXJuIDE0OyB9CiAgICAgICAgICAgICAgICBvdXRBc21SZXNvbHZlZCA9IFBhdGguR2V0RnVsbFBhdGgoY2FuZEZpbGVzWzBdKTsKICAgICAgICAgICAgfQogICAgICAgICAgICBzdHJpbmcgb3V0QXNtSGFzaE5vdyA9IFNoYTI1NkZpbGUob3V0QXNtUmVzb2x2ZWQpOwogICAgICAgICAgICBzdHJpbmcgcHViRGxsID0gUGF0aC5Db21iaW5lKHByb3ZQdWJsaXNoLCAiU2FtZGl2ZS5kbGwiKTsKICAgICAgICAgICAgc3RyaW5nIHB1YkRsbEhhc2ggPSBGaWxlLkV4aXN0cyhwdWJEbGwpID8gU2hhMjU2RmlsZShwdWJEbGwpIDogIiI7CgogICAgICAgICAgICBGaWxlLldyaXRlQWxsVGV4dChQYXRoLkNvbWJpbmUob3V0V29yaywgInByaXZhdGUtY3NjLW1ldGEuanNvbiIpLCBKc29uU2VyaWFsaXplci5TZXJpYWxpemUobmV3CiAgICAgICAgICAgIHsKICAgICAgICAgICAgICAgIGNvbW1hbmRMaW5lQXJndW1lbnRzID0gbnVsbCwKICAgICAgICAgICAgICAgIGRlZmluZUNvbnN0YW50c1NoYTI1NiA9IFNoYTI1NlRleHQobS5JdGVtMiksCiAgICAgICAgICAgICAgICBzb3VyY2VzT3JpZ2luYWwgPSBzb3VyY2VzTGlzdCwKICAgICAgICAgICAgICAgIHNvdXJjZXNDb3VudCA9IHNvdXJjZXNMaXN0LkNvdW50LAogICAgICAgICAgICAgICAgcGFyYW1OYW1lc0NvdW50ID0gbS5JdGVtNC5Db3VudAogICAgICAgICAgICB9KSk7CgogICAgICAgICAgICBGaWxlLldyaXRlQWxsVGV4dChQYXRoLkNvbWJpbmUob3V0V29yaywgInJlYWRlci1zdGF0dXMuanNvbiIpLCBKc29uU2VyaWFsaXplci5TZXJpYWxpemUobmV3IHsgb2sgPSB0cnVlLCB0b3RhbF9jc2MgPSBjc2NUYXNrcy5Db3VudCwgbWF0Y2hlZCA9IDEgfSkpOwogICAgICAgICAgICBDb25zb2xlLldyaXRlTGluZSgiY3NjX3Rhc2tzX3RvdGFsPSIgKyBjc2NUYXNrcy5Db3VudCArICIgbWF0Y2hlZD0xIHNvdXJjZXM9IiArIHNvdXJjZXNMaXN0LkNvdW50KTsKICAgICAgICAgICAgcmV0dXJuIChvdXRBc21IYXNoTm93ID09IHB1YkRsbEhhc2ggJiYgb3V0QXNtSGFzaE5vdy5MZW5ndGggPT0gNjQpID8gMCA6IDEyOwogICAgICAgIH0KICAgICAgICBjYXRjaCAoRXhjZXB0aW9uIGV4KQogICAgICAgIHsKICAgICAgICAgICAgQ29uc29sZS5Xcml0ZUxpbmUoInJlYWRlcl9lcnJvcl90eXBlPSIgKyBleC5HZXRUeXBlKCkuRnVsbE5hbWUpOwogICAgICAgICAgICByZXR1cm4gMTM7CiAgICAgICAgfQogICAgfQp9Cg=='))
+          [IO.File]::WriteAllBytes($readerNugetCfgPath, [Convert]::FromBase64String('PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPGNvbmZpZ3VyYXRpb24+CiAgPHBhY2thZ2VTb3VyY2VzPgogICAgPGNsZWFyIC8+CiAgICA8YWRkIGtleT0ibnVnZXQub3JnIiB2YWx1ZT0iaHR0cHM6Ly9hcGkubnVnZXQub3JnL3YzL2luZGV4Lmpzb24iIC8+CiAgPC9wYWNrYWdlU291cmNlcz4KPC9jb25maWd1cmF0aW9uPgo='))
+          & $dotnetExe restore $readerProjPath --configfile $readerNugetCfgPath --packages $readerPkg -p:NuGetAudit=false *> $null
+          $rRestoreExit = $LASTEXITCODE
+          $rPublishExit = $null
+          $readerDll = Join-Path $readerOut 'CscReader.dll'
+          if ($rRestoreExit -eq 0) {
+              & $dotnetExe publish $readerProjPath -c Release --no-restore --packages $readerPkg -o $readerOut *> $null
+              $rPublishExit = $LASTEXITCODE
+          }
+          $readerReady = ($rRestoreExit -eq 0 -and $rPublishExit -eq 0 -and (Test-Path -LiteralPath $readerDll -PathType Leaf))
+          Write-Output "binlog reader build: restore_exit=$rRestoreExit publish_exit=$rPublishExit ready=$readerReady"
+          [void]$lines.Add("binlog_reader restore_exit=$rRestoreExit publish_exit=$rPublishExit ready=$readerReady")
+
+          $oldNupkg = $env:NUGET_PACKAGES
+          $oldNugetHttp = $env:NUGET_HTTP_CACHE_PATH
+          $oldNoReuse = $env:MSBUILDDISABLENODEREUSE
+          $results['variants'] = [ordered]@{}
+
+          foreach ($pair in @(@('Diagnostic',$env:DIAG_RUN_DIR,$env:DIAG_SRC,'Diagnostic'), @('Candidate',$env:CAND_RUN_DIR,$env:CAND_SRC,'Candidate'))) {
               $variant = $pair[0]
               $runDir = $pair[1]
+              $srcRoot = $pair[2]
+              $envKey = $pair[3]
+              $vOut = [ordered]@{}
               $vWork = Join-Path $work $variant
               New-Item -ItemType Directory -Path $vWork -Force | Out-Null
+
+              # 1) Repack 0.1.2.0 MSIX from ci.ps1 staged package; compare XBF/PRI vs Original
+              $repackOk = $false
+              $repackStage = 'init'
               $stageDir = Join-Path $vWork 'stage'
-              Copy-Item -LiteralPath (Join-Path $runDir 'package') -Destination $stageDir -Recurse -Force
-              [xml]$mXml = Get-Content -LiteralPath (Join-Path $stageDir 'AppxManifest.xml') -Raw -Encoding UTF8
-              $ciVer = [string]$mXml.Package.Identity.Version
-              $mXml.Package.Identity.Version = '0.1.2.0'
-              $mXml.Save((Join-Path $stageDir 'AppxManifest.xml'))
-              $unsignedMsix = Join-Path $vWork 'unsigned-0.1.2.0.msix'
-              & $makeappx pack /d $stageDir /p $unsignedMsix | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw "MakeAppx pack failed for $variant" }
               $unpackDir = Join-Path $vWork 'unpack'
-              & $makeappx unpack /p $unsignedMsix /d $unpackDir | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed for $variant" }
-              [xml]$uXml = Get-Content -LiteralPath (Join-Path $unpackDir 'AppxManifest.xml') -Raw -Encoding UTF8
-              if ($uXml.Package.Identity.Version -cne '0.1.2.0') { throw "Unpacked version mismatch for $variant" }
-
-              $appGs = @(Get-ChildItem -Path (Join-Path $runDir 'artifacts') -Recurse -Filter 'App.g.cs' -File | Where-Object { $_.FullName -notmatch '[/\\]pri-' })
-              $appG = $null
-              $deskG = $null
-              foreach ($c in $appGs) {
-                  $sib = Join-Path $c.DirectoryName 'Desk.g.cs'
-                  if (Test-Path -LiteralPath $sib) { $appG = $c.FullName; $deskG = $sib; break }
+              $unsignedMsix = Join-Path $vWork 'unsigned-0.1.2.0.msix'
+              try {
+                  $repackStage = 'copy-stage'
+                  Copy-Item -LiteralPath (Join-Path $runDir 'package') -Destination $stageDir -Recurse -Force
+                  [xml]$mXml = Get-Content -LiteralPath (Join-Path $stageDir 'AppxManifest.xml') -Raw -Encoding UTF8
+                  $ciVer = [string]$mXml.Package.Identity.Version
+                  $mXml.Package.Identity.Version = '0.1.2.0'
+                  $mXml.Save((Join-Path $stageDir 'AppxManifest.xml'))
+                  $repackStage = 'pack'
+                  & $makeappx pack /d $stageDir /p $unsignedMsix *> $null
+                  $packExit = $LASTEXITCODE
+                  $vOut['pack_exit'] = $packExit
+                  if ($packExit -ne 0) { throw "MakeAppx pack exit $packExit" }
+                  $repackStage = 'unpack'
+                  & $makeappx unpack /p $unsignedMsix /d $unpackDir *> $null
+                  $unpackExit = $LASTEXITCODE
+                  $vOut['unpack_exit'] = $unpackExit
+                  if ($unpackExit -ne 0) { throw "MakeAppx unpack exit $unpackExit" }
+                  [xml]$uXml = Get-Content -LiteralPath (Join-Path $unpackDir 'AppxManifest.xml') -Raw -Encoding UTF8
+                  if ($uXml.Package.Identity.Version -cne '0.1.2.0') { throw 'Unpacked version mismatch' }
+                  $vOut['ci_version_before_bump'] = $ciVer
+                  $resDigests = @{}
+                  foreach ($rn in @('App.xbf','Desk.xbf','resources.pri')) {
+                      $resDigests[$rn] = (Get-FileHash -LiteralPath (Join-Path $stageDir $rn) -Algorithm SHA256).Hash.ToLowerInvariant()
+                      $uHash = (Get-FileHash -LiteralPath (Join-Path $unpackDir $rn) -Algorithm SHA256).Hash.ToLowerInvariant()
+                      if ($resDigests[$rn] -ne $uHash) { throw "stage vs unpack mismatch $rn" }
+                  }
+                  $vOut['app_xbf_matches_original'] = ($resDigests['App.xbf'] -eq $origRes['App.xbf'])
+                  $vOut['desk_xbf_matches_original'] = ($resDigests['Desk.xbf'] -eq $origRes['Desk.xbf'])
+                  $vOut['resources_pri_matches_original'] = ($resDigests['resources.pri'] -eq $origRes['resources.pri'])
+                  $vOut['stage_vs_unpack_res_equal'] = $true
+                  $vOut['app_xbf_sha256'] = $resDigests['App.xbf']
+                  $vOut['desk_xbf_sha256'] = $resDigests['Desk.xbf']
+                  $vOut['resources_pri_sha256'] = $resDigests['resources.pri']
+                  $repackOk = $true
+                  $repackStage = 'ok'
+              } catch {
+                  $vOut['repack_ok'] = $false
+                  $vOut['repack_stage'] = $repackStage
+                  [void]$lines.Add("$variant repack failed at stage=$repackStage")
               }
-              if (!$appG -or !$deskG) { throw "Generated App.g.cs/Desk.g.cs not found for $variant" }
-
-              $dumpXml = Join-Path $vWork 'pri-detailed.xml'
-              & $makepri dump /if (Join-Path $stageDir 'resources.pri') /of $dumpXml /dt detailed | Out-Null
-              $dumpExit = $LASTEXITCODE
-              $dumpMode = 'detailed'
-              if ($dumpExit -ne 0) {
-                  & $makepri dump /if (Join-Path $stageDir 'resources.pri') /of $dumpXml | Out-Null
-                  $dumpExit = $LASTEXITCODE
-                  $dumpMode = 'default_fallback'
+              if ($repackOk) {
+                  $vOut['repack_ok'] = $true
+                  [void]$lines.Add("$variant matches Original App.xbf=$($vOut['app_xbf_matches_original']) Desk.xbf=$($vOut['desk_xbf_matches_original']) resources.pri=$($vOut['resources_pri_matches_original']) ; stage_vs_unpack_res_equal=$($vOut['stage_vs_unpack_res_equal'])")
+                  if ($variant -eq 'Diagnostic') { "DIAG_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+                  else { "CAND_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
               }
 
-              $rcOut = @(& python -B Tests/startup_resources.py $appG $deskG $dumpXml $stageDir $unpackDir 2>&1)
-              $rcExit = $LASTEXITCODE
-              $rcClean = @($rcOut | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^(ms-appx:///|Files/|matching Microsoft\.UI\.Xaml\.pri|UNVERIFIED)' } | Select-Object -First 10)
-              $resDigests = @{}
-              foreach ($rn in @('App.xbf','Desk.xbf','resources.pri')) {
-                  $resDigests[$rn] = (Get-FileHash -LiteralPath (Join-Path $stageDir $rn) -Algorithm SHA256).Hash.ToLowerInvariant()
-              }
-              $eqOrigApp = ($resDigests['App.xbf'] -eq $origRes['App.xbf'])
-              $eqOrigDesk = ($resDigests['Desk.xbf'] -eq $origRes['Desk.xbf'])
-              $eqOrigPri = ($resDigests['resources.pri'] -eq $origRes['resources.pri'])
-              $eqUnpackPri = ($resDigests['resources.pri'] -eq ((Get-FileHash -LiteralPath (Join-Path $unpackDir 'resources.pri') -Algorithm SHA256).Hash.ToLowerInvariant()))
+              # 2) Provenance: fresh independent root, final Csc task Sources + snapshots + DLL hash chain
+              $provOk = $false
+              $provStage = 'init'
+              $finalCscPath = Join-Path $vWork 'prov-out/final-csc.json'
+              try {
+                  if (!$repackOk) { $provStage = 'blocked-by-repack'; throw 'repack failed' }
+                  $provRoot = Join-Path $env:RUNNER_TEMP ("diag3-prov-" + $variant + '-src')
+                  if (Test-Path -LiteralPath $provRoot) { throw 'provRoot not fresh' }
+                  $provStage = 'copy-source'
+                  foreach ($f in (Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)) {
+                      $relPath = $f.FullName.Substring($srcRoot.Length).TrimStart('\', '/')
+                      $segs = $relPath -split '[\\/]'
+                      if ($segs[0] -eq 'build' -or ($segs -contains 'obj') -or ($segs -contains 'bin')) { continue }
+                      $dst = Join-Path $provRoot $relPath
+                      New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+                      Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
+                  }
+                  foreach ($lk in @('App/packages.lock.json','Core/packages.lock.json')) {
+                      $lkSrc = Join-Path $srcRoot $lk
+                      if (!(Test-Path -LiteralPath $lkSrc -PathType Leaf)) { throw "lock file missing from ci run: $lk" }
+                      Copy-Item -LiteralPath $lkSrc -Destination (Join-Path $provRoot $lk) -Force
+                  }
+                  $gateDll = Join-Path $runDir 'SamdiveGate.dll'
+                  if (!(Test-Path -LiteralPath $gateDll -PathType Leaf)) { throw 'ci SamdiveGate.dll missing' }
+                  $gateHash = (Get-FileHash -LiteralPath $gateDll -Algorithm SHA256).Hash
+                  $feed = Join-Path $runDir 'feed'
+                  $provArtifacts = Join-Path $provRoot '.prov-artifacts'
+                  $provPublish = Join-Path $provRoot '.prov-publish'
+                  $provNuget = Join-Path $runDir 'locked'
+                  $provHttp = Join-Path $provRoot '.prov-http'
+                  $binlog = Join-Path $vWork 'prov-publish.binlog'
+                  $provOutDir = Join-Path $vWork 'prov-out'
+                  New-Item -ItemType Directory -Path $provOutDir -Force | Out-Null
 
-              $results[$variant] = [ordered]@{
-                  ci_version_before_bump = $ciVer
-                  resource_check_exit = $rcExit
-                  resource_check_output = $rcClean
-                  makepri_dump_exit = $dumpExit
-                  makepri_dump_mode = $dumpMode
-                  app_xbf_matches_original = $eqOrigApp
-                  desk_xbf_matches_original = $eqOrigDesk
-                  resources_pri_matches_original = $eqOrigPri
-                  stage_vs_unpack_pri_equal = $eqUnpackPri
-                  pri_sha256 = $resDigests['resources.pri']
-                  app_xbf_sha256 = $resDigests['App.xbf']
-                  desk_xbf_sha256 = $resDigests['Desk.xbf']
+                  $env:NUGET_PACKAGES = $provNuget
+                  $env:NUGET_HTTP_CACHE_PATH = $provHttp
+                  $env:MSBUILDDISABLENODEREUSE = '1'
+                  Push-Location -LiteralPath $provRoot
+                  try {
+                      $provStage = 'restore'
+                      $restArgs = @('restore','App/Samdive.csproj','--configfile','NuGet.Config','--use-lock-file','--no-http-cache','--locked-mode','--force','--source',$feed,'-p:DisableImplicitNuGetFallbackFolder=true','-p:NuGetAudit=true','-p:NuGetAuditMode=all','-p:TreatWarningsAsErrors=true','-p:Configuration=Release',"-p:GateFile=$gateDll","-p:GateHash=$gateHash",'--artifacts-path',$provArtifacts)
+                      & $dotnetExe @restArgs *> $null
+                      $provRestoreExit = $LASTEXITCODE
+                      $vOut['prov_restore_exit'] = $provRestoreExit
+                      if ($provRestoreExit -ne 0) { throw "provenance restore exit $provRestoreExit" }
+
+                      $provStage = 'publish'
+                      $pubArgs = @('publish','App/Samdive.csproj','-c','Release','--no-restore','--self-contained','true','-o',$provPublish,'-p:DebugType=None','-p:DebugSymbols=false',"-p:GateFile=$gateDll","-p:GateHash=$gateHash",'--artifacts-path',$provArtifacts,'-m:1',"-bl:LogFile=$binlog")
+                      & $dotnetExe @pubArgs *> $null
+                      $provPublishExit = $LASTEXITCODE
+                      $vOut['prov_publish_exit'] = $provPublishExit
+                      if ($provPublishExit -ne 0 -or !(Test-Path -LiteralPath $binlog -PathType Leaf)) { throw "provenance publish/binlog failed exit $provPublishExit" }
+                  } finally {
+                      Pop-Location
+                  }
+
+                  $provStage = 'reader'
+                  if (!$readerReady) { throw 'binlog reader unavailable' }
+                  $rOutText = @(& $dotnetExe $readerDll $binlog $provRoot $provPublish $provOutDir 2>&1)
+                  $provReaderExit = $LASTEXITCODE
+                  $vOut['prov_reader_exit'] = $provReaderExit
+                  $safeReaderLines = @($rOutText | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -match '^(csc_tasks_total=\d+ matched=\d+( sources=\d+)?|reader_error_type=[A-Za-z0-9_.+]+$)' })
+                  foreach ($sl in $safeReaderLines) { [void]$lines.Add("$variant reader: $sl") }
+                  if ($provReaderExit -ne 0) { throw "provenance reader exit $provReaderExit" }
+
+                  $provStage = 'dll-hash-chain'
+                  $rows = @(Get-Content -LiteralPath $finalCscPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+                  $vOut['csc_sources_count'] = $rows.Count
+                  $chainHashes = [ordered]@{
+                      ci_package_dll = (Get-FileHash -LiteralPath (Join-Path $runDir 'package/Samdive.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+                      stage_dll = (Get-FileHash -LiteralPath (Join-Path $stageDir 'Samdive.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+                      unpack_dll = (Get-FileHash -LiteralPath (Join-Path $unpackDir 'Samdive.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+                      prov_publish_dll = (Get-FileHash -LiteralPath (Join-Path $provPublish 'Samdive.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+                  }
+                  # Csc OutputAssembly must equal publish output; verified by reader exit 0 (code 12 on mismatch).
+                  # Also verify Csc OutputAssembly file via task OutputAssembly path recorded in binlog is same content as prov publish.
+                  $chainHashes['all_equal'] = ($chainHashes['ci_package_dll'] -eq $chainHashes['stage_dll'] -and $chainHashes['stage_dll'] -eq $chainHashes['unpack_dll'] -and $chainHashes['stage_dll'] -eq $chainHashes['prov_publish_dll'])
+                  $vOut['dll_hashes'] = $chainHashes
+                  if (!$chainHashes['all_equal']) { throw 'Samdive.dll hash chain mismatch across Csc/ci/prov/pack/unpack' }
+
+                  $provStage = 'snapshot-verify'
+                  $preOk = $true
+                  foreach ($row in $rows) {
+                      if (!(Test-Path -LiteralPath $row.path -PathType Leaf)) { $preOk = $false; break }
+                      if ((Get-FileHash -LiteralPath $row.path -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$row.sha256).ToLowerInvariant()) { $preOk = $false; break }
+                  }
+                  if (!$preOk) { throw 'pre-check snapshot hash mismatch' }
+                  $provOk = $true
+                  $provStage = 'ok'
+              } catch {
+                  $vOut['prov_error_stage'] = $provStage
+                  [void]$lines.Add("$variant provenance failed at stage=$provStage (provenance_exit_publish=$($vOut['prov_publish_exit']))")
+              } finally {
+                  $env:NUGET_PACKAGES = $oldNupkg
+                  $env:NUGET_HTTP_CACHE_PATH = $oldNugetHttp
+                  $env:MSBUILDDISABLENODEREUSE = $oldNoReuse
               }
-              [void]$lines.Add("$variant : offline startup_resources.py exit=$rcExit (0=pass,2=unverified,other=error) output=[$($rcClean -join ' | ')] makepri_dump_exit=$dumpExit mode=$dumpMode")
-              [void]$lines.Add("$variant : matches Original App.xbf=$eqOrigApp Desk.xbf=$eqOrigDesk resources.pri=$eqOrigPri ; stage_vs_unpack_PRI=$eqUnpackPri ; pri_sha256=$($resDigests['resources.pri'])")
-              if ($variant -eq 'Diagnostic') { "DIAG_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
-              else { "CAND_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+              $vOut['provenance_ok'] = $provOk
+
+              # 3) Offline PRI dump + startup_resources --inputs gate
+              $gateRes = Invoke-ResourceGate -InventoryPath $finalCscPath -DumpXml (Join-Path $vWork 'pri-detailed.xml') -StageDir $stageDir -UnpackDir $unpackDir -SrcRoot $srcRoot
+              $vOut['makepri_dump_exit'] = $gateRes.DumpExit
+              $vOut['checker_exit'] = $(if ($gateRes.CheckRan) { $gateRes.CheckExit } else { $null })
+              $vOut['checker_ran'] = $gateRes.CheckRan
+              $vOut['checker_lines'] = $gateRes.Lines
+              $vOut['checker_filtered_lines'] = $gateRes.FilteredCount
+              $vOut['post_check_snapshots_ok'] = $gateRes.PostSnapshotsOk
+              $variantResult = 1
+              if ($repackOk -and $provOk -and $gateRes.GateResult -eq 0) { $variantResult = 0 }
+              elseif ($repackOk -and $provOk -and $gateRes.GateResult -eq 2) { $variantResult = 2 }
+              $vOut['variant_gate_result'] = $variantResult
+              $vOut['gate_note'] = $gateRes.Reason
+
+              [void]$lines.Add("$variant : makepri dump exit=$($gateRes.DumpExit) checker exit=$(if ($gateRes.CheckRan) { [string]$gateRes.CheckExit } else { 'skipped' }) gate_result=$variantResult provenance_ok=$provOk post_snapshots_ok=$($gateRes.PostSnapshotsOk)")
+              $pageSummary = @($gateRes.Lines | Where-Object { $_ -match '^(App|Desk) units ' })
+              foreach ($psl in $pageSummary) { [void]$lines.Add("$variant count: $psl") }
+              $unver = @($gateRes.Lines | Where-Object { $_ -match '^UNVERIFIED' })
+              foreach ($ul in ($unver | Select-Object -First 8)) { [void]$lines.Add("$variant checker reason: $ul") }
+              if (!$gateRes.CheckRan) { [void]$lines.Add("$variant checker skipped: $($gateRes.Reason)") }
+
+              $results['variants'][$variant] = $vOut
           }
-          $results['original_resource_sha256'] = $origRes
-          [ordered]@{ lines = $lines.ToArray(); results = $results } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $work 'resource-check.json') -Encoding UTF8
-          "RESOURCE_CHECK_JSON=$(Join-Path $work 'resource-check.json')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $results['all_gates_pass'] = ($results['variants']['Diagnostic']['variant_gate_result'] -eq 0 -and $results['variants']['Candidate']['variant_gate_result'] -eq 0)
+          [ordered]@{ lines = $lines.ToArray(); results = $results } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $gateJsonPath -Encoding UTF8
+          "RESOURCE_CHECK_JSON=$gateJsonPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RESOURCE_GATE_JSON=$gateJsonPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           foreach ($l in $lines) { Write-Output $l }
+          $md = @('## diag3 resource gate (sanitized)', '', '| Line |', '| --- |')
+          foreach ($l in $lines) {
+              if ($l -match 'sha256=' -or $l -like '*matches Original*' -or $l -like '*checker exit*' -or $l -like '*reader:*' -or $l -like '*binlog_reader*' -or $l -like '*count:*' -or $l -like '*reason:*' -or $l -like '*provenance failed*') {
+                  $md += '| ' + $l.Replace('|', '/') + ' |'
+              }
+          }
+          $md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          if (!$results['all_gates_pass']) {
+              throw 'Resource gate not all 0 across Diagnostic and Candidate (unverified/nonzero/missing/provenance failure); step 8 sign/install/activation is skipped'
+          }
 
       - name: Sign, install and run StartupSmoke plus activation diagnostic per variant
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/run-launch-diag.ps1') -OriginalMsix $env:ORIG_MSIX -OriginalCer $env:ORIG_CER -DiagUnsignedMsix $env:DIAG_UNSIGNED_MSIX -CandUnsignedMsix $env:CAND_UNSIGNED_MSIX -WorkDir (Join-Path $env:RUNNER_TEMP 'diag325-lab-work') -OutDir (Join-Path $env:GITHUB_WORKSPACE 'diag-evidence') -ResourceCheckJson $env:RESOURCE_CHECK_JSON -ReaderScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/etw-reader.ps1') -ChildScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/invoke-smoke-child.ps1') -OrigSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -DiagSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -CandSmokePath (Join-Path $env:CAND_SRC 'Tests/StartupSmoke.ps1')
-          if ($LASTEXITCODE -ne 0) { throw "run-launch-diag failed hard gate with exit code $LASTEXITCODE (summary uploaded separately)" }
+          & (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/run-launch-diag.ps1') -OriginalMsix $env:ORIG_MSIX -OriginalCer $env:ORIG_CER -DiagUnsignedMsix $env:DIAG_UNSIGNED_MSIX -CandUnsignedMsix $env:CAND_UNSIGNED_MSIX -WorkDir (Join-Path $env:RUNNER_TEMP 'diag325-lab-work') -OutDir (Join-Path $env:GITHUB_WORKSPACE 'diag-evidence') -ResourceCheckJson $env:RESOURCE_CHECK_JSON -ReaderScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/etw-reader.ps1') -ChildScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/invoke-smoke-child.ps1') -OrigSmokePath (Join-Path $env:DIAG_SRC 'Tests/StartupSmoke.ps1') -DiagSmokePath (Join-Path $env:DIAG_SRC 'Tests/StartupSmoke.ps1') -CandSmokePath (Join-Path $env:CAND_SRC 'Tests/StartupSmoke.ps1')
+          $labExit = $LASTEXITCODE
+          if ($labExit -ne 0) { throw "run-launch-diag failed hard gate with exit code $labExit (summary uploaded separately)" }
+
 
       - name: Ensure minimal sanitized summary exists if diagnostic phase never wrote one
         if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $interactive = [Environment]::UserInteractive
+          Write-Output ("cloud_session_info os_caption=" + $os.Caption + " build=" + $os.BuildNumber + " user_interactive=" + $interactive)
           $dir = Join-Path $env:GITHUB_WORKSPACE 'diag-evidence'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          if ($env:RESOURCE_GATE_JSON -and (Test-Path -LiteralPath $env:RESOURCE_GATE_JSON -PathType Leaf)) {
+            Copy-Item -LiteralPath $env:RESOURCE_GATE_JSON -Destination (Join-Path $dir 'resource-gate.json') -Force
+          }
           $j = Join-Path $dir 'summary.json'
           $t = Join-Path $dir 'summary.txt'
           if (-not (Test-Path -LiteralPath $j -PathType Leaf)) {
-            [ordered]@{ stage = 'pre-launch-diag-or-missing-json'; head_sha = $env:GITHUB_SHA; run_id = $env:GITHUB_RUN_ID; note = 'summary.json not produced by run-launch-diag.ps1; see job log for first error' } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $j -Encoding UTF8
+            $skippedStep8 = ($env:JOB_STATUS -ne 'success')
+            [ordered]@{ stage = 'pre-launch-diag-or-skipped-step8'; head_sha = $env:GITHUB_SHA; run_id = $env:GITHUB_RUN_ID; user_interactive = $interactive; os_caption = $os.Caption; note = 'summary.json not produced by run-launch-diag.ps1 (step 8 skipped or failed); sanitized first error is in job log and resource-gate.json' } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $j -Encoding UTF8
           }
           if (-not (Test-Path -LiteralPath $t -PathType Leaf)) {
-            @("minimal fallback summary; run_id=$env:GITHUB_RUN_ID head=$env:GITHUB_SHA", 'summary.txt was not produced by run-launch-diag.ps1; first error is in job steps; sanitized metadata only') | Set-Content -LiteralPath $t -Encoding UTF8
+            $lines = @("minimal fallback summary; run_id=$env:GITHUB_RUN_ID head=$env:GITHUB_SHA", "user_interactive=$interactive os=$($os.Caption) build=$($os.BuildNumber)", 'step 8 not completed; check job log for resource-gate exit results')
+            if ($env:RESOURCE_GATE_JSON -and (Test-Path -LiteralPath $env:RESOURCE_GATE_JSON -PathType Leaf)) {
+                $rg = Get-Content -LiteralPath $env:RESOURCE_GATE_JSON -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($v in @('Diagnostic','Candidate')) {
+                    $vo = $rg.results.variants.$v
+                    if ($vo) { $lines += ("{0}: makepri_dump_exit={1} checker_exit={2} checker_ran={3} gate_result={4} provenance_ok={5} matchesOrig App={6} Desk={7} PRI={8}" -f $v, $vo.makepri_dump_exit, $vo.checker_exit, $vo.checker_ran, $vo.variant_gate_result, $vo.provenance_ok, $vo.app_xbf_matches_original, $vo.desk_xbf_matches_original, $vo.resources_pri_matches_original) }
+                }
+            }
+            $lines | Set-Content -LiteralPath $t -Encoding UTF8
           }
 
       - name: Retain only sanitized diagnostic summary
@@ -306,3 +627,4 @@ jobs:
           path: |
             diag-evidence/summary.json
             diag-evidence/summary.txt
+            diag-evidence/resource-gate.json

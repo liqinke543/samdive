@@ -286,4 +286,39 @@ for proof in ['Skip-Trial','GetPackageFullName','ActivateApplication','SendMessa
               "$events -contains '3'","$events -contains '5/1'",'foreach ($trial in 1,2)','0..30',
               'WaitForExit(10000)','Assert-NoCrashes','Start-Sleep -Seconds 60']:
     assert proof in smoke,proof
+
+# Generated-source evidence, synthetic inputs only.
+import contextlib, io
+def entry_result(rows, explicit=False):
+    log=io.StringIO()
+    try:
+        with contextlib.redirect_stdout(log):
+            resources['entry']['select']([(Path(k),v) for k,v in rows],'Desk',explicit)
+        return 'ok'
+    except resources['entry']['Unknown'] as exc:
+        return str(exc)
+    finally:
+        assert 'PRIVATE_LITERAL' not in log.getvalue()
+
+unit='namespace Samdive { public sealed partial class Desk { '+generated+' } }'
+stub='namespace Samdive { public partial class Desk { } }'
+assert entry_result([('Desk.g.cs',unit)],True)=='ok'
+assert entry_result([('Desk.g.i.cs',stub),('Another.g.cs',unit)])=='ok'
+assert entry_result([('Desk.g.i.cs',stub)])=='missing generated entry'
+assert entry_result([('Desk.g.i.cs',unit)],True)!='ok'
+assert entry_result([('Desk.g.cs',unit),('Other.cs',unit)])=='multiple possible inputs'
+assert entry_result([('Desk.g.cs',unit.replace(generated,generated*2))])=='multiple declarations'
+assert entry_result([('Desk.g.cs',unit.replace(generated,'void InitializeComponent() {}'))])=='expected one LoadComponent'
+assert entry_result([('Desk.g.cs',unit.replace(generated,'void InitializeComponent() => Start();'))])=='no block body'
+decorated='#if DEBUG\nnamespace Samdive { class Program {} }\n#endif\n'+unit.replace(
+    'void InitializeComponent()', '/* void InitializeComponent() {} */ void InitializeComponent ( ) /* } */').replace(
+    'var loc', 'var s="PRIVATE_LITERAL } LoadComponent("; var loc').replace('Application.', 'global::Microsoft.UI.Xaml.Application.')
+assert entry_result([('Desk.g.cs',decorated)])=='ok'
+for bad in (unit.replace('namespace Samdive','namespace Other'),unit.replace('class Desk','class App'),
+            unit.replace('Application.', 'Other.'),unit.replace('Application.', 'loc = other; Application.'),
+            unit.replace('var loc','// var loc'),unit.replace('var loc','\n#if DEBUG\nvar loc').replace('Application.', '\n#endif\nApplication.'),
+            unit.replace(generated,'\n#if DEBUG\n'+generated+'\n#endif\n'),
+            unit.replace(generated,'\n#if DEBUG\n'+generated+'\n#else\n'+generated+'\n#endif\n'),
+            unit.replace('Application.', '/* Application.LoadComponent(this, loc); */ Other.')):
+    assert entry_result([('Desk.g.cs',bad)])!='ok'
 print('XML parsed,',len(handlers),'UI handlers found, static boundary checks passed')

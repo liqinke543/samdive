@@ -1,7 +1,7 @@
 """Offline check of trusted build outputs. No device access or SDK invocation."""
 from pathlib import Path
 import hashlib
-import re
+import runpy
 import sys
 import xml.etree.ElementTree as ET
 
@@ -27,30 +27,32 @@ def check_dump(root):
         values = candidates[0].findall('Value')
         require(len(values) == 1 and (values[0].text or '').strip() == name, 'non-root file candidate')
 
-def check_source(source, page):
-    # Read the generated InitializeComponent body, never the authored XAML.
-    starts = list(re.finditer(r'\bvoid\s+InitializeComponent\s*\(\s*\)\s*\{', source))
-    require(len(starts) == 1, 'ambiguous generated initialization')
-    body = source[starts[0].end():]
-    depth = 1
-    for i, ch in enumerate(body):
-        depth += (ch == '{') - (ch == '}')
-        if depth == 0:
-            body = body[:i]
-            break
-    require(depth == 0 and body.count('LoadComponent(') == 1, 'unexpected generated body')
-    match = re.search(r'\b(?:var|[\w.:]+)\s+(\w+)\s*=\s*new\s+[\w.:]*Uri\(\s*@?"([^"]+)"\s*\)\s*;',body)
-    require(match and match[2] == 'ms-appx:///' + page + '.xaml', 'unexpected LoadComponent URI')
-    require(re.search(r'\bLoadComponent\(\s*this\s*,\s*'+re.escape(match[1])+r'\s*[,)]',body[match.end():]), 'URI not used by LoadComponent')
+entry = runpy.run_path(str(Path(__file__).with_name('generated_entry.py')))
+check_source = entry['check_source']
+
+def sources(app, desk):
+    inventory = app == '--inputs'
+    rows = entry['inputs'](desk) if inventory else None
+    ok = True
+    for file,page in ((app,'App'),(desk,'Desk')):
+        try:
+            units = rows if inventory else [(file,file.read_text(encoding='utf-8-sig'))]
+            entry['select'](units,page,explicit=not inventory)
+            print('ms-appx:///' + page + '.xaml')
+        except entry['Unknown'] as exc:
+            print('UNVERIFIED',page,exc)
+            ok = False
+        except (UnicodeError,OSError):
+            print('UNVERIFIED',page,'unreadable source')
+            ok = False
+    require(ok,'generated input check')
 
 def digest(file):
     require(file.is_file() and file.stat().st_size > 0, 'missing or empty output')
     return hashlib.sha256(file.read_bytes()).digest()
 
 def verify(app, desk, dump, publish, payload):
-    for file, page in ((app,'App'),(desk,'Desk')):
-        check_source(file.read_text(encoding='utf-8-sig'),page)
-        print('ms-appx:///' + page + '.xaml')
+    sources(app,desk)
     check_dump(ET.parse(dump).getroot())
     for name in ('App.xbf','Desk.xbf','resources.pri','Microsoft.UI.Xaml.dll','Samdive.dll'):
         require(digest(publish/name) == digest(payload/name), 'published file mismatch: '+name)
@@ -64,11 +66,11 @@ def verify(app, desk, dump, publish, payload):
 
 if __name__ == '__main__':
     if len(sys.argv) != 6:
-        raise SystemExit('usage: startup_resources.py App.g.cs Desk.g.cs detailed-dump.xml publish-root package-root')
+        raise SystemExit('usage: startup_resources.py (App.g.cs Desk.g.cs | --inputs final-csc.json) detailed-dump.xml publish-root package-root')
     try:
-        verify(*map(Path, sys.argv[1:]))
+        verify('--inputs' if sys.argv[1]=='--inputs' else Path(sys.argv[1]),*map(Path,sys.argv[2:]))
     except ValueError as error:
-        print('UNVERIFIED', error if type(error) is ValueError else 'encoding')
+        print('UNVERIFIED', error if type(error) in (ValueError,entry['Unknown']) else 'invalid input encoding or inventory')
         sys.exit(2)
     except (ET.ParseError,OSError):
         sys.exit('UNVERIFIED unreadable evidence')
