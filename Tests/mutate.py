@@ -6,6 +6,12 @@ root with `python3 -B Tests/mutate.py`. This checks source structure only, not C
 import contextlib, io, pathlib, runpy
 real=pathlib.Path.read_text
 cases=[
+ ('App/StartupTrace.cs','FirstChanceException-=Observe;','','unbounded startup observer'),
+ ('App/Desk.xaml.cs','Root.LayoutUpdated+=OnFirstLayout;','','missing layout signal'),
+ ('App/Desk.xaml.cs','Root.Loaded+=OnRootLoaded;','','missing actual Loaded proof'),
+ ('App/App.xaml.cs','StartupTrace.Fault(error); throw;','StartupTrace.Fault(error);','startup exception swallowed'),
+ ('App/StartupTrace.cs','error?.HResult','error?.Message.Length','exception message accessed'),
+ ('App/Samdive.csproj','<PublishTrimmed>false','<PublishTrimmed>true','trimmed XAML application'),
  ('Core/Keyring.cs','return blocked || vault.Unresolved;','return blocked;','restart forgets pending save'),
  ('Core/Keyring.cs','if(!vault.Unresolved) throw','if(false) throw','unverified pending mark'),
  ('Core/Keyring.cs','if(restored && !prior) Commit();','if(restored) Commit();','failed recovery trusts old pointer'),

@@ -26,11 +26,15 @@ public sealed partial class Desk : Window {
     ContentDialog? dialog;
     long Now=>Environment.TickCount64;
     public Desk() {
-        InitializeComponent();
+        StartupTrace.Load(LaunchStep.WindowXaml,InitializeComponent);
+        StartupTrace.Mark(LaunchStep.WindowParsed);
+        Root.Loaded+=OnRootLoaded;
+        StartupTrace.Mark(LaunchStep.NativeWindow);
         h=WinRT.Interop.WindowNative.GetWindowHandle(this);
         hook=Message;
         if(!SetWindowSubclass(h,hook,1,0)) throw new InvalidOperationException();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1060,810));
+        StartupTrace.Mark(LaunchStep.Tray);
         tray.Icon=System.Drawing.SystemIcons.Application;
         tray.Text="Samdive";
         var menu=new Forms.ContextMenuStrip();
@@ -40,6 +44,7 @@ public sealed partial class Desk : Window {
         tray.ContextMenuStrip=menu;
         tray.DoubleClick+=(_,_)=>ShowPanel();
         tray.Visible=true;
+        StartupTrace.Mark(LaunchStep.Events);
         Model.SelectionChanged+=Switch;
         WindowsList.SelectionChanged+=(_,_)=>{if(target!=null && WindowsList.SelectedItem!=target) Reset(Phase.Ready,"已撤销旧窗口");};
         Draft.PreviewKeyDown+=Keys;
@@ -61,7 +66,18 @@ public sealed partial class Desk : Window {
         timer.Start();
         Microsoft.Win32.SystemEvents.SessionSwitch+=Lock;
         Closed+=(_,_)=>Microsoft.Win32.SystemEvents.SessionSwitch-=Lock;
-        RegisterKey();
+        StartupTrace.Mark(LaunchStep.Hotkey);
+        RegisterKey(true);
+    }
+    void OnRootLoaded(object sender,RoutedEventArgs e) {
+        Root.Loaded-=OnRootLoaded;
+        StartupTrace.Log.Loaded();
+        StartupTrace.Mark(LaunchStep.AfterLoaded);
+        Root.LayoutUpdated+=OnFirstLayout;
+    }
+    void OnFirstLayout(object? sender,object e) {
+        Root.LayoutUpdated-=OnFirstLayout;
+        StartupTrace.Mark(LaunchStep.FirstLayout);
     }
     void Lock(object sender,Microsoft.Win32.SessionSwitchEventArgs e) {
         if(e.Reason is Microsoft.Win32.SessionSwitchReason.SessionLock or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect)
@@ -69,9 +85,10 @@ public sealed partial class Desk : Window {
     }
     public void ShowPanel() { ShowWindow(h,9); Activate(); SetForegroundWindow(h); Draft.Focus(FocusState.Programmatic); }
     void ChangeKey(object sender,RoutedEventArgs e)=>RegisterKey();
-    void RegisterKey() {
+    void RegisterKey(bool initial=false) {
         UnregisterHotKey(h,1);
         registered=RegisterHotKey(h,1,0x4001,new uint[]{83,74,119}[Hot.SelectedIndex]);
+        if(initial) StartupTrace.Mark(LaunchStep.InitialRender);
         Render(registered?"快捷键已注册":"快捷键冲突，请改键或使用托盘");
     }
     nint Message(nint hwnd,uint msg,nint w,nint l,nuint id,nuint data) {

@@ -1,57 +1,280 @@
-name: Windows x64 synthetic checks
+name: Preview4 launch diagnostic comparison
 'on':
   push:
-    branches: ['dev/windows-v1-fix5']
+    branches: ['dev/windows-v1-launch-diag1']
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
-    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix5' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag1' && github.run_attempt == '1'
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
       DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
       PYTHONUTF8: '1'
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 2
           submodules: false
           lfs: false
-      - name: Static and synthetic package checks
+
+      - name: Verify fix5 lineage, manifests and static checks; build Candidate tree in runner temp
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          $fix5 = 'd782c6e0258313f179a050a22d752ef6aba02568'
+          $p = (git rev-parse HEAD~1).Trim()
+          if ($p -ne $fix5) { throw "Parent $p != fix5 $fix5" }
+          python -B -c "import hashlib,subprocess; lines=[l for l in open('Tests/lab/fix5.sha256',encoding='utf-8').read().splitlines() if l.strip()]; assert len(lines)==42,len(lines); bad=[rel for l in lines for sha,rel in [l.split('  ',1)] if hashlib.sha256(subprocess.check_output(['git','show','HEAD~1:'+rel])).hexdigest()!=sha]; assert not bad,bad; files=subprocess.check_output(['git','ls-tree','-r','--name-only','HEAD~1']).decode().splitlines(); assert len(files)==42 and set(files)=={l.split('  ',1)[1] for l in lines}; print('fix5 parent manifest verified: 42 files exact')"
+          if ($LASTEXITCODE) { throw 'fix5 manifest verification failed' }
+          python -B -c "import hashlib; exp={'Tests/lab/Diagnostic-to-Candidate.patch':'2cb8245a1d3dceb5f5be2586c868d35fb0e614f4d456cb5639186240a7ba3ab6','Tests/lab/fix5.sha256':'3e8626777e357acd487ff2512ccea80f0d07d481da9b561bf239060c32849e40','Tests/StartupSmoke.md':'20657f9a2d7b6fa1a1c854942d5c56f094986971f00fc21c44607f290f6ebf65'}; bad=[k for k,v in exp.items() if hashlib.sha256(open(k,'rb').read()).hexdigest()!=v]; assert not bad,bad; print('hash pins verified')"
+          if ($LASTEXITCODE) { throw 'Hash pin verification failed' }
+
           python -B Tests/audit.py
-          if ($LASTEXITCODE) { throw 'Source audit failed' }
-          # Normalize Windows path separators for the mutation fixture comparisons.
+          if ($LASTEXITCODE) { throw 'Diagnostic Source audit failed' }
           python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
-          if ($LASTEXITCODE) { throw 'Mutation checks failed' }
+          if ($LASTEXITCODE) { throw 'Diagnostic Mutation checks failed' }
           python -B Tests/restart_model.py
-          if ($LASTEXITCODE) { throw 'Restart model failed' }
+          if ($LASTEXITCODE) { throw 'Diagnostic Restart model failed' }
           & ./Tests/Build.Tests.ps1
           & ./Tests/Package.Tests.ps1
-      - name: Build and verify unsigned intermediate
+
+          $cand = Join-Path $env:RUNNER_TEMP 'candidate-src'
+          if (Test-Path -LiteralPath $cand) { throw 'candidate-src already exists' }
+          New-Item -ItemType Directory -Path $cand -Force | Out-Null
+          $tracked = @(git ls-files)
+          foreach ($rel in $tracked) {
+              $dst = Join-Path $cand $rel
+              New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+              Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $rel) -Destination $dst -Force
+          }
+          git init -q $cand
+          $patchFile = Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/Diagnostic-to-Candidate.patch'
+          git -C $cand apply --check --whitespace=nowarn $patchFile
+          if ($LASTEXITCODE) { throw 'Patch git apply --check failed on diagnostic tree' }
+          git -C $cand apply --whitespace=nowarn $patchFile
+          if ($LASTEXITCODE) { throw 'Patch git apply failed on diagnostic tree' }
+          $changed = @()
+          foreach ($rel in $tracked) {
+              $h1 = (Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $rel) -Algorithm SHA256).Hash
+              $h2 = (Get-FileHash -LiteralPath (Join-Path $cand $rel) -Algorithm SHA256).Hash
+              if ($h1 -ne $h2) { $changed += $rel }
+          }
+          $expChanged = @('App/Desk.xaml','App/Desk.xaml.cs','Tests/audit.py','Tests/mutate.py')
+          if (Compare-Object ($changed | Sort-Object) ($expChanged | Sort-Object)) { throw "Unexpected candidate diff files: $($changed -join ',')" }
+          if ((Get-FileHash (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1')).Hash -ne (Get-FileHash (Join-Path $cand 'Tests/StartupSmoke.ps1')).Hash) { throw 'StartupSmoke.ps1 differs between Diagnostic and Candidate' }
+          Write-Output "Candidate diff vs Diagnostic = 4 exact files: $($changed -join ', ') (candidate combines XAML default removal + index guard; not a single-cause proof)"
+
+          Push-Location $cand
+          try {
+              python -B Tests/audit.py
+              if ($LASTEXITCODE) { throw 'Candidate Source audit failed' }
+              python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
+              if ($LASTEXITCODE) { throw 'Candidate Mutation checks failed' }
+              python -B Tests/restart_model.py
+              if ($LASTEXITCODE) { throw 'Candidate Restart model failed' }
+              & ./Tests/Build.Tests.ps1
+              & ./Tests/Package.Tests.ps1
+          } finally { Pop-Location }
+          "CAND_SRC=$cand" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Diagnostic unsigned MSIX via unchanged ci.ps1
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Missing x64 MSVC' }
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          Set-Location $env:GITHUB_WORKSPACE
           & ./ci.ps1
-      - name: Retain only dependency evidence and checksum
+          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build') -Directory -Filter 'run-*')
+          if ($runs.Count -ne 1) { throw "Expected 1 Diagnostic run dir, got $($runs.Count)" }
+          if (!(Test-Path -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -PathType Leaf)) { throw 'Diagnostic unsigned MSIX missing' }
+          "DIAG_RUN_DIR=$($runs[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Candidate unsigned MSIX via unchanged ci.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing x64 MSVC' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          Set-Location $env:CAND_SRC
+          & ./ci.ps1
+          $runs = @(Get-ChildItem -LiteralPath (Join-Path $env:CAND_SRC 'build') -Directory -Filter 'run-*')
+          if ($runs.Count -ne 1) { throw "Expected 1 Candidate run dir, got $($runs.Count)" }
+          if (!(Test-Path -LiteralPath (Join-Path $runs[0].FullName 'Samdive.msix') -PathType Leaf)) { throw 'Candidate unsigned MSIX missing' }
+          "CAND_RUN_DIR=$($runs[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch original artifact, verify hashes, repack 0.1.2.0 and run offline PRI/XBF checks
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metaRaw = gh api repos/liqinke543/samdive/actions/artifacts/18226735212
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to query artifact 18226735212 metadata' }
+          $meta = $metaRaw | ConvertFrom-Json
+          if ($meta.expired -ne $false -or $meta.name -ne 'samdive-preview4-test-msix' -or $meta.size_in_bytes -ne 177064378) { throw "Artifact metadata mismatch: name=$($meta.name) expired=$($meta.expired) size=$($meta.size_in_bytes)" }
+
+          $work = Join-Path $env:RUNNER_TEMP 'diag325-offline'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $artZip = Join-Path $work 'artifact-18226735212.zip'
+          & curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/liqinke543/samdive/actions/artifacts/18226735212/zip' -o $artZip
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $artZip)) { throw 'Artifact download via curl failed' }
+          $outerSha = (Get-FileHash -LiteralPath $artZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Original artifact zip downloaded: bytes=$((Get-Item $artZip).Length) sha256=$outerSha (expected 7679cb52851913c56683a300f336645881f02b2d00d9dcc6cfa313d12d064feb)"
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $artDir = Join-Path $work 'artifact-unpacked'
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($artZip, $artDir)
+          $msixList = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter '*.msix')
+          $cerList = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter '*.cer')
+          if ($msixList.Count -ne 1 -or $cerList.Count -ne 1) { throw "Expected 1 msix and 1 cer in original artifact, got $($msixList.Count) / $($cerList.Count)" }
+          $origMsix = $msixList[0].FullName
+          $origCer = $cerList[0].FullName
+          if ((Get-FileHash -LiteralPath $origMsix -Algorithm SHA256).Hash -cne 'EB7847F844CEA16070495AA081B01E754D85A2EAA1A30E5B47862A70D65BD16E') { throw 'Original MSIX SHA256 mismatch' }
+          if ((Get-FileHash -LiteralPath $origCer -Algorithm SHA256).Hash -cne 'CEA5282BE5E3CA68F4D327EB9F1ABDBCE6C3359382003A805F64F3D42F1742DF') { throw 'Original CER SHA256 mismatch' }
+          $sumsFiles = @(Get-ChildItem -LiteralPath $artDir -Recurse -File -Filter 'SHA256SUMS.txt')
+          if ($sumsFiles.Count -ne 1) { throw 'SHA256SUMS.txt missing or multiple' }
+          $sumsText = Get-Content -LiteralPath $sumsFiles[0].FullName -Raw
+          if ($sumsText -notmatch 'EB7847F844CEA16070495AA081B01E754D85A2EAA1A30E5B47862A70D65BD16E' -or $sumsText -notmatch 'CEA5282BE5E3CA68F4D327EB9F1ABDBCE6C3359382003A805F64F3D42F1742DF') { throw 'SHA256SUMS.txt does not list expected MSIX/CER hashes' }
+          $origSig = Get-AuthenticodeSignature -FilePath $origMsix
+          if ($origSig.SignerCertificate.Thumbprint.ToUpperInvariant() -ne '2218BCC081A21AD64F1EED01322A1A0AD5471047') { throw 'Original signer thumbprint mismatch' }
+          Write-Output 'Original package identity, MSIX/CER SHA256, SHA256SUMS.txt and signer thumbprint all verified; artifact not expired.'
+
+          "ORIG_MSIX=$origMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ORIG_CER=$origCer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+          $sdkBin = $null
+          foreach ($d in (Get-ChildItem (Join-Path $pf86 'Windows Kits\10\bin') -Directory | Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' -and [version]$_.Name -ge [version]'10.0.26100.0' } | Sort-Object { [version]$_.Name } -Descending)) {
+              $b = Join-Path $d.FullName 'x64'
+              if ((Test-Path (Join-Path $b 'MakeAppx.exe')) -and (Test-Path (Join-Path $b 'MakePri.exe'))) { $sdkBin = $b; break }
+          }
+          if (!$sdkBin) { throw 'MakeAppx/MakePri missing' }
+          $makeappx = Join-Path $sdkBin 'MakeAppx.exe'
+          $makepri = Join-Path $sdkBin 'MakePri.exe'
+
+          function Get-ZipEntrySha256([string]$ZipPath, [string]$EntryName) {
+              $za = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+              try {
+                  $e = @($za.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $EntryName })
+                  if ($e.Count -ne 1) { return $null }
+                  $st = $e[0].Open()
+                  try {
+                      $sha = [System.Security.Cryptography.SHA256]::Create()
+                      try { $b = $sha.ComputeHash($st) } finally { $sha.Dispose() }
+                  } finally { $st.Dispose() }
+                  return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
+              } finally { $za.Dispose() }
+          }
+
+          $origRes = @{}
+          foreach ($rn in @('App.xbf','Desk.xbf','resources.pri','Samdive.dll')) { $origRes[$rn] = Get-ZipEntrySha256 $origMsix $rn }
+
+          $lines = New-Object System.Collections.ArrayList
+          [void]$lines.Add("original_artifact_meta_ok=True outer_zip_sha256=$outerSha outer_zip_matches_recorded=$($outerSha -eq '7679cb52851913c56683a300f336645881f02b2d00d9dcc6cfa313d12d064feb')")
+          $results = [ordered]@{ original_outer_zip_sha256 = $outerSha }
+
+          foreach ($pair in @(@('Diagnostic',$env:DIAG_RUN_DIR), @('Candidate',$env:CAND_RUN_DIR))) {
+              $variant = $pair[0]
+              $runDir = $pair[1]
+              $vWork = Join-Path $work $variant
+              New-Item -ItemType Directory -Path $vWork -Force | Out-Null
+              $stageDir = Join-Path $vWork 'stage'
+              Copy-Item -LiteralPath (Join-Path $runDir 'package') -Destination $stageDir -Recurse -Force
+              [xml]$mXml = Get-Content -LiteralPath (Join-Path $stageDir 'AppxManifest.xml') -Raw -Encoding UTF8
+              $ciVer = [string]$mXml.Package.Identity.Version
+              $mXml.Package.Identity.Version = '0.1.2.0'
+              $mXml.Save((Join-Path $stageDir 'AppxManifest.xml'))
+              $unsignedMsix = Join-Path $vWork 'unsigned-0.1.2.0.msix'
+              & $makeappx pack /d $stageDir /p $unsignedMsix | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "MakeAppx pack failed for $variant" }
+              $unpackDir = Join-Path $vWork 'unpack'
+              & $makeappx unpack /p $unsignedMsix /d $unpackDir | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed for $variant" }
+              [xml]$uXml = Get-Content -LiteralPath (Join-Path $unpackDir 'AppxManifest.xml') -Raw -Encoding UTF8
+              if ($uXml.Package.Identity.Version -cne '0.1.2.0') { throw "Unpacked version mismatch for $variant" }
+
+              $appGs = @(Get-ChildItem -Path (Join-Path $runDir 'artifacts') -Recurse -Filter 'App.g.cs' -File | Where-Object { $_.FullName -notmatch '[/\\]pri-' })
+              $appG = $null
+              $deskG = $null
+              foreach ($c in $appGs) {
+                  $sib = Join-Path $c.DirectoryName 'Desk.g.cs'
+                  if (Test-Path -LiteralPath $sib) { $appG = $c.FullName; $deskG = $sib; break }
+              }
+              if (!$appG -or !$deskG) { throw "Generated App.g.cs/Desk.g.cs not found for $variant" }
+
+              $dumpXml = Join-Path $vWork 'pri-detailed.xml'
+              & $makepri dump /if (Join-Path $stageDir 'resources.pri') /of $dumpXml /dt detailed | Out-Null
+              $dumpExit = $LASTEXITCODE
+              $dumpMode = 'detailed'
+              if ($dumpExit -ne 0) {
+                  & $makepri dump /if (Join-Path $stageDir 'resources.pri') /of $dumpXml | Out-Null
+                  $dumpExit = $LASTEXITCODE
+                  $dumpMode = 'default_fallback'
+              }
+
+              $rcOut = @(& python -B Tests/startup_resources.py $appG $deskG $dumpXml $stageDir $unpackDir 2>&1)
+              $rcExit = $LASTEXITCODE
+              $rcClean = @($rcOut | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^(ms-appx:///|Files/|matching Microsoft\.UI\.Xaml\.pri|UNVERIFIED)' } | Select-Object -First 10)
+              $resDigests = @{}
+              foreach ($rn in @('App.xbf','Desk.xbf','resources.pri')) {
+                  $resDigests[$rn] = (Get-FileHash -LiteralPath (Join-Path $stageDir $rn) -Algorithm SHA256).Hash.ToLowerInvariant()
+              }
+              $eqOrigApp = ($resDigests['App.xbf'] -eq $origRes['App.xbf'])
+              $eqOrigDesk = ($resDigests['Desk.xbf'] -eq $origRes['Desk.xbf'])
+              $eqOrigPri = ($resDigests['resources.pri'] -eq $origRes['resources.pri'])
+              $eqUnpackPri = ($resDigests['resources.pri'] -eq ((Get-FileHash -LiteralPath (Join-Path $unpackDir 'resources.pri') -Algorithm SHA256).Hash.ToLowerInvariant()))
+
+              $results[$variant] = [ordered]@{
+                  ci_version_before_bump = $ciVer
+                  resource_check_exit = $rcExit
+                  resource_check_output = $rcClean
+                  makepri_dump_exit = $dumpExit
+                  makepri_dump_mode = $dumpMode
+                  app_xbf_matches_original = $eqOrigApp
+                  desk_xbf_matches_original = $eqOrigDesk
+                  resources_pri_matches_original = $eqOrigPri
+                  stage_vs_unpack_pri_equal = $eqUnpackPri
+                  pri_sha256 = $resDigests['resources.pri']
+                  app_xbf_sha256 = $resDigests['App.xbf']
+                  desk_xbf_sha256 = $resDigests['Desk.xbf']
+              }
+              [void]$lines.Add("$variant : offline startup_resources.py exit=$rcExit (0=pass,2=unverified,other=error) output=[$($rcClean -join ' | ')] makepri_dump_exit=$dumpExit mode=$dumpMode")
+              [void]$lines.Add("$variant : matches Original App.xbf=$eqOrigApp Desk.xbf=$eqOrigDesk resources.pri=$eqOrigPri ; stage_vs_unpack_PRI=$eqUnpackPri ; pri_sha256=$($resDigests['resources.pri'])")
+              if ($variant -eq 'Diagnostic') { "DIAG_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+              else { "CAND_UNSIGNED_MSIX=$unsignedMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+          $results['original_resource_sha256'] = $origRes
+          [ordered]@{ lines = $lines.ToArray(); results = $results } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $work 'resource-check.json') -Encoding UTF8
+          "RESOURCE_CHECK_JSON=$(Join-Path $work 'resource-check.json')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($l in $lines) { Write-Output $l }
+
+      - name: Sign, install and run StartupSmoke plus activation diagnostic per variant
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/run-launch-diag.ps1') -OriginalMsix $env:ORIG_MSIX -OriginalCer $env:ORIG_CER -DiagUnsignedMsix $env:DIAG_UNSIGNED_MSIX -CandUnsignedMsix $env:CAND_UNSIGNED_MSIX -WorkDir (Join-Path $env:RUNNER_TEMP 'diag325-lab-work') -OutDir (Join-Path $env:GITHUB_WORKSPACE 'diag-evidence') -ResourceCheckJson $env:RESOURCE_CHECK_JSON -ReaderScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/etw-reader.ps1') -ChildScript (Join-Path $env:GITHUB_WORKSPACE 'Tests/lab/invoke-smoke-child.ps1') -OrigSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -DiagSmokePath (Join-Path $env:GITHUB_WORKSPACE 'Tests/StartupSmoke.ps1') -CandSmokePath (Join-Path $env:CAND_SRC 'Tests/StartupSmoke.ps1')
+          if ($LASTEXITCODE -ne 0) { throw "run-launch-diag failed hard gate with exit code $LASTEXITCODE (summary uploaded separately)" }
+
+      - name: Retain only sanitized diagnostic summary
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: unsigned-checks-x64
-          retention-days: 1
+          name: launch-diag-sanitized-summary
+          retention-days: 3
           if-no-files-found: error
           path: |
-            App/packages.lock.json
-            Core/packages.lock.json
-            Pilot/packages.lock.json
-            Tests/packages.lock.json
-            build/licenses.csv
-            build/unsigned.sha256
+            diag-evidence/summary.json
+            diag-evidence/summary.txt

@@ -1,0 +1,80 @@
+--- a/App/Desk.xaml
++++ b/App/Desk.xaml
+@@ -4,7 +4,7 @@
+  <StackPanel Spacing="6">
+   <StackPanel Orientation="Horizontal" Spacing="10">
+    <TextBlock Text="Samdive" Style="{StaticResource TitleTextBlockStyle}"/>
+-   <ComboBox x:Name="Hot" AutomationProperties.Name="唤起快捷键" SelectedIndex="0"><x:String>Alt + S</x:String><x:String>Alt + J</x:String><x:String>Alt + F8</x:String></ComboBox>
++   <ComboBox x:Name="Hot" AutomationProperties.Name="唤起快捷键"><x:String>Alt + S</x:String><x:String>Alt + J</x:String><x:String>Alt + F8</x:String></ComboBox>
+    <Button Click="ChangeKey">应用快捷键</Button><Button Click="Startup">开机启动设置</Button><Button Click="Fold">收起</Button>
+   </StackPanel>
+   <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+@@ -30,7 +30,7 @@
+   </StackPanel>
+  </StackPanel>
+  <StackPanel Grid.Column="1" Spacing="10">
+-  <ComboBox x:Name="Model" Header="模型服务" SelectedIndex="0"><x:String>Codex</x:String><x:String>DeepSeek</x:String><x:String>兼容接口（未验证）</x:String></ComboBox>
++  <ComboBox x:Name="Model" Header="模型服务"><x:String>Codex</x:String><x:String>DeepSeek</x:String><x:String>兼容接口（未验证）</x:String></ComboBox>
+   <TextBlock Text="连接将向所选服务查询账号或模型，发送可能计费，服务方可能保留提交数据。专用密钥只保存在 Windows 凭据库，本应用不把它写入文件、设置或日志；检查和提交时按引用读取，更换或移除后须重新检查。" TextWrapping="Wrap"/>
+   <StackPanel x:Name="Policy">
+   <HyperlinkButton NavigateUri="https://api-docs.deepseek.com/" Content="DeepSeek 计费与接口"/>
+--- a/App/Desk.xaml.cs
++++ b/App/Desk.xaml.cs
+@@ -29,6 +29,11 @@
+         StartupTrace.Load(LaunchStep.WindowXaml,InitializeComponent);
+         StartupTrace.Mark(LaunchStep.WindowParsed);
+         Root.Loaded+=OnRootLoaded;
++        StartupTrace.Mark(LaunchStep.HotDefault);
++        // The inline items now exist. Set both defaults before subscribing to changes.
++        Hot.SelectedIndex=0;
++        StartupTrace.Mark(LaunchStep.ModelDefault);
++        Model.SelectedIndex=(int)s.Target;
+         StartupTrace.Mark(LaunchStep.NativeWindow);
+         h=WinRT.Interop.WindowNative.GetWindowHandle(this);
+         hook=Message;
+@@ -86,8 +91,10 @@
+     public void ShowPanel() { ShowWindow(h,9); Activate(); SetForegroundWindow(h); Draft.Focus(FocusState.Programmatic); }
+     void ChangeKey(object sender,RoutedEventArgs e)=>RegisterKey();
+     void RegisterKey(bool initial=false) {
++        uint key=Hot.SelectedIndex switch { 0=>83u, 1=>74u, 2=>119u, _=>0u };
++        if(key==0) { Render("请先选择快捷键"); return; }
+         UnregisterHotKey(h,1);
+-        registered=RegisterHotKey(h,1,0x4001,new uint[]{83,74,119}[Hot.SelectedIndex]);
++        registered=RegisterHotKey(h,1,0x4001,key);
+         if(initial) StartupTrace.Mark(LaunchStep.InitialRender);
+         Render(registered?"快捷键已注册":"快捷键冲突，请改键或使用托盘");
+     }
+--- a/Tests/audit.py
++++ b/Tests/audit.py
+@@ -240,13 +240,14 @@
+ assert any('NamedResource' in i.get('Query','') for i in pri.findall('XmlPeek'))
+ assert any('_IndexedXbf' in i.get('Condition','') for i in pri.findall('Error'))
+ assert "'resources.pri','App.xbf','Desk.xbf'" in Path('PackageChecks.ps1').read_text()
+-# Diagnostic control retains original selection timing and registration.
++# Startup defaults are applied to populated controls before selection callbacks.
+ launch=Path('App/App.xaml.cs').read_text()
+ trace=Path('App/StartupTrace.cs').read_text()
+-assert view.count(' SelectedIndex="0"')==2
+-assert 'new uint[]{83,74,119}[Hot.SelectedIndex]' in code
+-assert 'LaunchStep.HotDefault' not in code and 'LaunchStep.ModelDefault' not in code
+-assert 'StartupTrace.Load(LaunchStep.WindowXaml,InitializeComponent);' in code
++assert 'SelectedIndex=' not in view
++assert code.index('StartupTrace.Load(LaunchStep.WindowXaml,InitializeComponent);') < code.index('Hot.SelectedIndex=0;') < code.index('Model.SelectedIndex=(int)s.Target;') < code.index('Model.SelectionChanged+=Switch')
++assert 'Hot.SelectedIndex switch { 0=>83u, 1=>74u, 2=>119u, _=>0u }' in code
++assert '[Hot.SelectedIndex]' not in code
++assert code.index('if(key==0) { Render("请先选择快捷键"); return; }') < code.index('UnregisterHotKey(h,1);') < code.index('RegisterHotKey(h,1,0x4001,key)')
+ assert launch.index('UnhandledException+=') < launch.index('StartupTrace.Load(LaunchStep.ApplicationXaml,InitializeComponent);')
+ assert launch.count('catch(Exception error) { StartupTrace.Fault(error); throw; }')==2
+ assert 'Handled=' not in launch and 'AppDomain.CurrentDomain.UnhandledException+=' in launch
+--- a/Tests/mutate.py
++++ b/Tests/mutate.py
+@@ -8,6 +8,9 @@
+ cases=[
+  ('App/StartupTrace.cs','FirstChanceException-=Observe;','','unbounded startup observer'),
+  ('App/Desk.xaml.cs','Root.LayoutUpdated+=OnFirstLayout;','','missing layout signal'),
++ ('App/Desk.xaml.cs','Hot.SelectedIndex=0;','','missing hotkey default'),
++ ('App/Desk.xaml.cs','_=>0u','_=>83u','invalid choice silently replaces registration'),
++ ('App/Desk.xaml.cs','if(key==0)','if(false)','invalid selection unregisters current hotkey'),
+  ('App/Desk.xaml.cs','Root.Loaded+=OnRootLoaded;','','missing actual Loaded proof'),
+  ('App/App.xaml.cs','StartupTrace.Fault(error); throw;','StartupTrace.Fault(error);','startup exception swallowed'),
+  ('App/StartupTrace.cs','error?.HResult','error?.Message.Length','exception message accessed'),

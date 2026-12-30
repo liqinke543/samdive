@@ -240,4 +240,50 @@ assert ' dump /if "$(PublishDir)resources.pri"' in commands[2]
 assert any('NamedResource' in i.get('Query','') for i in pri.findall('XmlPeek'))
 assert any('_IndexedXbf' in i.get('Condition','') for i in pri.findall('Error'))
 assert "'resources.pri','App.xbf','Desk.xbf'" in Path('PackageChecks.ps1').read_text()
+# Diagnostic control retains original selection timing and registration.
+launch=Path('App/App.xaml.cs').read_text()
+trace=Path('App/StartupTrace.cs').read_text()
+assert view.count(' SelectedIndex="0"')==2
+assert 'new uint[]{83,74,119}[Hot.SelectedIndex]' in code
+assert 'LaunchStep.HotDefault' not in code and 'LaunchStep.ModelDefault' not in code
+assert 'StartupTrace.Load(LaunchStep.WindowXaml,InitializeComponent);' in code
+assert launch.index('UnhandledException+=') < launch.index('StartupTrace.Load(LaunchStep.ApplicationXaml,InitializeComponent);')
+assert launch.count('catch(Exception error) { StartupTrace.Fault(error); throw; }')==2
+assert 'Handled=' not in launch and 'AppDomain.CurrentDomain.UnhandledException+=' in launch
+assert 'Root.Loaded+=OnRootLoaded;' in code and 'Root.Loaded-=OnRootLoaded;' in code
+assert code.count('StartupTrace.Log.Loaded();')==1
+assert trace.count('WriteEvent(')==5 and 'WriteEvent(2,step,hresult,innerHresult)' in trace
+assert 'error?.HResult ?? 0,error?.InnerException?.HResult ?? 0' in trace
+assert not any(t in trace for t in ['.Message','.StackTrace','.ToString(','.Data','string '])
+assert 'FirstChanceException+=Observe;' in trace and 'FirstChanceException-=Observe;' in trace
+assert 'observing==0 || reporting || count>=8' in trace and 'args.Exception.HResult' in trace
+assert 'Root.LayoutUpdated+=OnFirstLayout;' in code and 'StartupTrace.Mark(LaunchStep.AfterLoaded);' in code
+assert launch.index('panel.ShowPanel();') < launch.index('StartupTrace.Log.Shown();')
+assert 'if(initial) StartupTrace.Mark(LaunchStep.InitialRender);' in code
+assert 'merged[0] is Microsoft.UI.Xaml.Controls.XamlControlsResources' in launch
+assert '<PublishTrimmed>false</PublishTrimmed>' in app
+# Exercise resource paths without relying on a locally installed SDK.
+import runpy
+resources=runpy.run_path('Tests/startup_resources.py')
+fixture='<ResourceMap name="Samdive.Windows.Test"><ResourceMapSubtree name="Files">'+''.join(
+    f'<NamedResource name="{page}.xbf"><Candidate type="Path"><Value>{page}.xbf</Value></Candidate></NamedResource>'
+    for page in ('App','Desk'))+'</ResourceMapSubtree></ResourceMap>'
+generated='void InitializeComponent() { var loc = new global::System.Uri("ms-appx:///Desk.xaml"); Application.LoadComponent(this, loc); }'
+def accepted(xml,cs):
+    try:
+        resources['check_dump'](ET.fromstring(xml))
+        resources['check_source'](cs,'Desk')
+        return True
+    except ValueError:
+        return False
+assert accepted(fixture,generated)
+assert not accepted(fixture.replace('name="Files"','name="Other"'),generated)
+assert not accepted(fixture.replace('<Value>Desk.xbf','<Value>sub/Desk.xbf'),generated)
+assert not accepted(fixture,generated.replace('Desk.xaml','Views/Desk.xaml'))
+assert not accepted(fixture,generated.replace('this, loc','this, other'))
+smoke=Path('Tests/StartupSmoke.ps1').read_text()
+for proof in ['Skip-Trial','GetPackageFullName','ActivateApplication','SendMessageTimeout','6/$nonce',
+              "$events -contains '3'","$events -contains '5/1'",'foreach ($trial in 1,2)','0..30',
+              'WaitForExit(10000)','Assert-NoCrashes','Start-Sleep -Seconds 60']:
+    assert proof in smoke,proof
 print('XML parsed,',len(handlers),'UI handlers found, static boundary checks passed')
