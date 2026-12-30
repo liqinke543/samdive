@@ -96,7 +96,7 @@ sealed class WindowsDesk : IDesk {
     internal static void CheckForeground(nint panel,uint tick) {
         if (Input()!=tick || GetForegroundWindow()!=panel) throw new Rejected(Failure.Changed);
     }
-    public Reading Read(Role role,Action check) {
+    public Reading Read(Role role,Action check,long missionEnd) {
         check();
         if (role is not (Role.Orders or Role.Draft)) throw new Rejected(Failure.Denied);
         var pin=windows[role];
@@ -104,7 +104,7 @@ sealed class WindowsDesk : IDesk {
         var ticket=new ObserverHost.Request(panel.Owner.Id,panel.Handle.ToInt64(),baseline,
             pin.Owner.Id,pin.Handle.ToInt64(),pin.Born,pin.WindowId,pin.ControlId,pin.Revision,
             role,ids.GetValueOrDefault(role));
-        var result=observer.Read(ticket,check);
+        var result=observer.Read(ticket,check,missionEnd);
         check();
         ids[role]=result.Id;
         return new(pin.Stamp,result.Value);
