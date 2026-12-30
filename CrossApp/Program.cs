@@ -14,6 +14,7 @@ static class Program {
         if (args is ["--test"]) return Regression.Run();
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             return 2;
+        if (args is ["--observe"]) return Task.Run(ObserverHost.Child).GetAwaiter().GetResult();
         if (args is ["--orders"] or ["--draft"]) {
             bool source=args[0]=="--orders";
             var field=new TextBox {

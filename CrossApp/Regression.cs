@@ -3,35 +3,43 @@ namespace Samdive.CrossApp;
 static class Regression {
     sealed class Fake : IDesk {
         readonly ConditionalTarget cell=new();
-        public Role Focused;
-        string source="SD-100032";
-        long a=1;
-        public long InputEpoch,FocusEpoch;
-        public string TargetId="B";
-        public string A { get=>source; set=>cell.Serialized(()=>{a++; return source=value;}); }
+        Role focused;
+        string source="SD-100032", targetId="B";
+        long a=1,inputEpoch,focusEpoch,controlEpoch;
+        bool input;
+        public Role Focused { get=>cell.Serialized(()=>focused); set=>cell.Serialized(()=>{focusEpoch++; return focused=value;}); }
+        public long InputEpoch { get=>cell.Serialized(()=>inputEpoch); set=>cell.Serialized(()=>inputEpoch=value); }
+        public long FocusEpoch { get=>cell.Serialized(()=>focusEpoch); set=>cell.Serialized(()=>focusEpoch=value); }
+        public string TargetId { get=>cell.Serialized(()=>targetId); set=>cell.Serialized(()=>{controlEpoch++; return targetId=value;}); }
+        public string A { get=>cell.Serialized(()=>source); set=>cell.Serialized(()=>{a++; return source=value;}); }
         public string B { get=>cell.Value; set=>cell.Edit(value); }
-        public int Writes, Reads, Attempts, Selects;
-        public bool Tamper, Input;
-        public Action? Before, After, OnRead;
-        public SnapshotPair Snapshot(Role expected) {
-            if (Input || Focused!=expected) throw new Rejected(Failure.Changed);
-            return new(new("A",a),new(TargetId,cell.Revision),InputEpoch,FocusEpoch);
-        }
+        public bool Input { get=>cell.Serialized(()=>input); set=>cell.Serialized(()=>{inputEpoch++; return input=value;}); }
+        public int Writes, Reads, Attempts, Selects, Values, Metadata;
+        public bool Tamper;
+        public bool Cleared {get;set;}=true;
+        public void Revoke() { }
+        public Action? Before, After, OnRead, OnMetadata, OnValue, Checked;
+        public SnapshotPair Snapshot(Role expected) => cell.Serialized<SnapshotPair>(()=>{
+            if (input || focused!=expected) throw new Rejected(Failure.Changed);
+            return new(new("A",a),new($"{targetId}/{controlEpoch}",cell.Revision),inputEpoch,focusEpoch);
+        });
         public void Select(Role from,Role to) {
-            Snapshot(from);
-            Selects++;
-            Focused=to;
+            cell.Serialized(()=>{ Snapshot(from); Selects++; return focused=to; });
         }
-        public Reading Read(Role role) {
-            Reads++;
-            OnRead?.Invoke();
-            var pair=Snapshot(Focused);
-            return role==Role.Orders ? new(pair.Source,A) : new(pair.Target,Tamper && Writes!=0 ? "SD-999999" : B);
+        public Reading Read(Role role,Action check) {
+            var fence=new CallFence(check);
+            fence.Invoke(()=>{ Reads++; OnRead?.Invoke(); return 0; });
+            var pair=fence.Invoke(()=>{ Metadata++; OnMetadata?.Invoke(); return Snapshot(Focused); });
+            return fence.Invoke<Reading>(()=>{
+                Values++;
+                OnValue?.Invoke();
+                return role==Role.Orders ? new(pair.Source,A) : new(pair.Target,Tamper && Writes!=0 ? "SD-999999" : B);
+            });
         }
         public void Fill(WriteIntent intent,Action commit) {
             Attempts++;
             Before?.Invoke();
-            cell.Apply(intent,()=>Snapshot(Role.Draft),()=>A,commit);
+            cell.Apply(intent,()=>Snapshot(Role.Draft),()=>A,commit,Checked);
             Writes++;
             After?.Invoke();
         }
@@ -116,6 +124,19 @@ static class Regression {
             count++;
         }
         if (count!=34) throw new Exception("case count");
+        var altered=new Fake();
+        altered.After=()=>altered.B="SD-999999";
+        Verify("real draft corruption",altered,false,1,expected:Failure.Unknown,attempts:1,reads:6,selects:2);
+        if (altered.B!="SD-999999") throw new Exception("actual draft not altered");
+        foreach (string stage in new[]{"metadata","value","focus race","input race","control race","source race","draft race","stop race"}) {
+            Boundary(stage);
+            count++;
+        }
+        Verify("no isolation",new(){Cleared=false},false,0,expected:Failure.Unproven,reads:0,attempts:0);
+        var stuck=new Fake();
+        stuck.OnValue=()=>stuck.Cleared=false;
+        Verify("cleanup not proven",stuck,false,0,expected:Failure.Unproven,reads:1,attempts:0);
+        if (count!=45) throw new Exception("extended count");
         Console.WriteLine($"PASS {count} synthetic cases");
         return 0;
     }
@@ -157,7 +178,40 @@ static class Regression {
         if (!SpinWait.SpinUntil(()=>mission.Quiescent,3000) ||
             desk.Writes!=(stage=="submitted" ? 1 : 0) || desk.Attempts!=desk.Writes ||
             (stage.EndsWith("next") && desk.Selects!=0) ||
-            (stage.EndsWith("read") && desk.Reads!=1) || mission.Run().GetAwaiter().GetResult())
+            (stage.EndsWith("read") && (desk.Reads!=1 || desk.Metadata!=0 || desk.Values!=0)) || mission.Run().GetAwaiter().GetResult())
             throw new Exception("late work "+stage);
+    }
+
+    static void Boundary(string stage) {
+        using var entered=new ManualResetEventSlim();
+        using var resume=new ManualResetEventSlim();
+        void Block() { entered.Set(); if (!resume.Wait(5000)) throw new TimeoutException(); }
+        var desk=new Fake();
+        if (stage=="metadata") desk.OnMetadata=Block;
+        else if (stage=="value") desk.OnValue=Block;
+        else desk.Checked=Block;
+        var mission=new Mission(desk,Goal.Prepare,Model(),_=>{},()=>Environment.TickCount64);
+        var work=mission.Run();
+        bool stop=stage is "metadata" or "value" or "stop race";
+        try {
+            if (!entered.Wait(2500)) throw new Exception("missed "+stage);
+            switch(stage) {
+                case "focus race": desk.Focused=Role.Panel; desk.Focused=Role.Draft; break;
+                case "input race": desk.Input=true; desk.Input=false; break;
+                case "control race": desk.TargetId="X"; desk.TargetId="B"; break;
+                case "source race": desk.A="SD-333333"; desk.A="SD-100032"; break;
+                case "draft race": desk.B="SD-333333"; desk.B=""; break;
+                default: mission.Stop(); break;
+            }
+            if (stop && work.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult())
+                throw new Exception("stop returned success");
+        } finally { resume.Set(); }
+        if (work.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() ||
+            !SpinWait.SpinUntil(()=>mission.Quiescent,3000) || desk.Writes!=0 || desk.B!="" ||
+            mission.Reason!=(stop ? Failure.Stopped : Failure.Changed) ||
+            (stage=="metadata" && (desk.Metadata!=1 || desk.Values!=0)) ||
+            (stage=="value" && (desk.Metadata!=1 || desk.Values!=1)) ||
+            (stage.EndsWith("race") && (desk.Attempts!=1 || desk.Values!=6)))
+            throw new Exception("unexpected boundary "+stage);
     }
 }

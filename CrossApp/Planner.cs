@@ -69,8 +69,19 @@ interface IDesk {
     SnapshotPair Snapshot(Role expected);
     // Select an observation scope only. No OS focus changes.
     void Select(Role from,Role to);
-    Reading Read(Role role);
+    Reading Read(Role role,Action check);
+    void Revoke();
+    bool Cleared { get; }
     void Fill(WriteIntent intent,Action submit);
+}
+
+// One fence per potentially blocking operation, including property access.
+sealed class CallFence(Action check) {
+    public T Invoke<T>(Func<T> operation) {
+        check();
+        try { return operation(); }
+        finally { check(); }
+    }
 }
 
 // The target owns the lock and both version sources. A remote UIA read followed
@@ -89,7 +100,13 @@ sealed class ConditionalTarget(string initial="") {
     readonly object gate=new();
     public T Serialized<T>(Func<T> operation) { lock(gate) return operation(); }
     public void Apply(WriteIntent intent,Func<SnapshotPair> current,Func<string> source,
-                      Action submit) {
+                      Action submit, Action? checkedBarrier=null) {
+        // The first check confers no permission. Re-enter the same arbiter after
+        // competing input/identity events and keep it held through assignment.
+        lock(gate) {
+            if (current()!=intent.Expected) throw new Rejected(Failure.Changed);
+        }
+        checkedBarrier?.Invoke();
         lock(gate) {
             if (intent.Goal!=Goal.Prepare || intent.Expected!=current() ||
                 intent.Expected.Source!=intent.Source.Stamp || intent.Expected.Target!=intent.Target.Stamp ||
@@ -110,7 +127,7 @@ sealed class Mission(IDesk desk, Goal goal, IPlanner planner, Action<string> rep
     readonly int limit=Math.Clamp(timeoutMs,1,30000);
     int started, state; // 0 open, 1 submitted, >=2 closed with reason
     Task? worker;
-    public bool Quiescent => worker?.IsCompleted!=false;
+    public bool Quiescent => worker?.IsCompleted!=false && desk.Cleared;
     Role focus = Role.Panel;
     Reading? order, draft;
     SnapshotPair scope=null!;
@@ -122,6 +139,7 @@ sealed class Mission(IDesk desk, Goal goal, IPlanner planner, Action<string> rep
             if (prior>=2) return;
             int terminal=2+(int)(prior==1 ? Failure.Unknown : why);
             if (Interlocked.CompareExchange(ref state,terminal,prior)!=prior) continue;
+            desk.Revoke();
             if (why is Failure.Stopped or Failure.Expired) _=life.CancelAsync();
             _=model.CancelAsync();
             return;
@@ -139,7 +157,9 @@ sealed class Mission(IDesk desk, Goal goal, IPlanner planner, Action<string> rep
     }
     Reading Inspect(Role role) {
         Guard();
-        var r=desk.Read(role);
+        if (!desk.Cleared) throw new Rejected(Failure.Unproven);
+        var r=desk.Read(role,Guard);
+        if (!desk.Cleared) throw new Rejected(Failure.Unproven);
         Guard();
         if (r.Stamp!=(role==Role.Orders ? scope.Source : scope.Target))
             throw new Rejected(Failure.Changed);
@@ -159,7 +179,7 @@ sealed class Mission(IDesk desk, Goal goal, IPlanner planner, Action<string> rep
             worker=Task.Factory.StartNew(Loop,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).Unwrap();
             await worker.WaitAsync(life.Token).ConfigureAwait(false);
         } catch (OperationCanceledException) when (life.IsCancellationRequested) { }
-        return Volatile.Read(ref state)==2 && Reason==Failure.None && Volatile.Read(ref verified)==1;
+        return desk.Cleared && Volatile.Read(ref state)==2 && Reason==Failure.None && Volatile.Read(ref verified)==1;
     }
     int verified;
     async Task Loop() {

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
 
 namespace Samdive.CrossApp;
 
@@ -91,31 +90,24 @@ sealed class WindowsDesk : IDesk {
         selected=to;
         Snapshot(to);
     }
-    public Reading Read(Role role) {
-        Snapshot(selected);
+    readonly ObserverHost observer=new();
+    public bool Cleared => observer.Cleared;
+    public void Revoke() => observer.Revoke();
+    internal static void CheckForeground(nint panel,uint tick) {
+        if (Input()!=tick || GetForegroundWindow()!=panel) throw new Rejected(Failure.Changed);
+    }
+    public Reading Read(Role role,Action check) {
+        check();
+        if (role is not (Role.Orders or Role.Draft)) throw new Rejected(Failure.Denied);
         var pin=windows[role];
-        var root=AutomationElement.FromHandle(pin.Handle);
-        if (root.Current.ProcessId!=pin.Owner.Id || root.Current.NativeWindowHandle!=pin.Handle.ToInt64())
-            throw new InvalidOperationException();
-        var fields=root.FindAll(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty,$"{role}-{pin.ControlId}"));
-        if (fields.Count!=1) throw new InvalidOperationException();
-        var edit=fields[0];
-        var info=edit.Current;
-        if (info.ProcessId!=pin.Owner.Id || info.ControlType!=ControlType.Edit ||
-            !info.IsEnabled || info.IsOffscreen ||
-            edit.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty,true) is not false)
-            throw new InvalidOperationException();
-        var id=edit.GetRuntimeId();
-        if (id.Length==0 || (ids.TryGetValue(role,out var prior) && !prior.SequenceEqual(id)))
-            throw new InvalidOperationException();
-        ids[role]=id;
-        var pattern=(ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern);
-        if (pattern.Current.IsReadOnly!=(role==Role.Orders)) throw new InvalidOperationException();
-        Snapshot(selected);
-        string value=pattern.Current.Value;
-        Snapshot(selected);
-        return new(pin.Stamp,value);
+        var panel=windows[Role.Panel];
+        var ticket=new ObserverHost.Request(panel.Owner.Id,panel.Handle.ToInt64(),baseline,
+            pin.Owner.Id,pin.Handle.ToInt64(),pin.Born,pin.WindowId,pin.ControlId,pin.Revision,
+            role,ids.GetValueOrDefault(role));
+        var result=observer.Read(ticket,check);
+        check();
+        ids[role]=result.Id;
+        return new(pin.Stamp,result.Value);
     }
     public void Fill(WriteIntent intent,Action submit) {
         // No trusted atomic transaction spans these two UIA providers, foreground

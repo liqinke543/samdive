@@ -144,13 +144,14 @@ $lab = @(Get-ChildItem -LiteralPath "$run/artifacts/bin/CrossApp" -File -Recurse
 if ($lab.Count -ne 1) { throw 'Expected one CrossApp assembly' }
 function Test-CrossAppResult([int]$Code, [string]$OutText, [string]$ErrorText) {
     return ($Code -eq 0 -and $ErrorText.Length -eq 0 -and
-        [string]::Equals($OutText, "PASS 34 synthetic cases`r`n", [StringComparison]::Ordinal))
+        [string]::Equals($OutText, "PASS 45 synthetic cases`r`n", [StringComparison]::Ordinal))
 }
-$pass = "PASS 34 synthetic cases`r`n"
+$pass = "PASS 45 synthetic cases`r`n"
 if (!(Test-CrossAppResult 0 $pass '') -or
     (Test-CrossAppResult 1 $pass '') -or
     (Test-CrossAppResult 0 $pass 'error') -or
     (Test-CrossAppResult 0 "PASS 20 synthetic cases`r`n" '') -or
+    (Test-CrossAppResult 0 "PASS 34 synthetic cases`r`n" '') -or
     (Test-CrossAppResult 0 ($pass+$pass) '') -or
     (Test-CrossAppResult 0 '' '')) { throw 'CrossApp result check failed' }
 $start = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source)
