@@ -6,6 +6,15 @@ root with `python3 -B Tests/mutate.py`. This checks source structure only, not C
 import contextlib, io, pathlib, runpy
 real=pathlib.Path.read_text
 cases=[
+ ('Core/Keyring.cs','return blocked || vault.Unresolved;','return blocked;','restart forgets pending save'),
+ ('Core/Keyring.cs','if(!vault.Unresolved) throw','if(false) throw','unverified pending mark'),
+ ('Core/Keyring.cs','if(restored && !prior) Commit();','if(restored) Commit();','failed recovery trusts old pointer'),
+ ('Core/Keyring.cs','if(vault.Unresolved) throw','if(false) throw','unverified mark clear'),
+ ('Core/Keyring.cs','        BeginChange();','        Revision++;','remove lacks journal'),
+ ('Core/Keyring.cs','Prune(owner,older);','','abandoned slots exhaust registry'),
+ ('Core/Keyring.cs','vault.Enlisted.Count>=Capacity','vault.Enlisted.Count>Capacity','seventeenth slot allowed'),
+ ('App/Desktop.cs','marker is bool flag ? flag : throw new ServiceError(Fault.Login)','marker is bool flag && flag','malformed marker treated as clean'),
+ ('App/Desk.xaml.cs','keys.CanDeliver()','true','queued DeepSeek handoff ignores pending mark'),
  ('App/Samdive.csproj',r'SourceFiles="$(_PriWork)\resources.pri"',r'SourceFiles="$(TargetDir)Microsoft.UI.Xaml.pri"','dependency PRI copied to publish'),
  ('App/Samdive.csproj','AfterTargets="Publish"','AfterTargets="Build"','resource index missing from publish'),
  ('App/Samdive.csproj','<_AppXbf Include="Desk.xbf"/>','','desk resource excluded'),

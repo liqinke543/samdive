@@ -87,8 +87,8 @@ assert ring.index('if(!Pending && !Doubt) {')<ring.index('vault.Reveal(') and ri
 # A save writes and confirms the new entry and switches the pointer before any older entry is
 # removed. The failure path withdraws only the entry it created.
 save=ring[ring.index('public Saved Save('):ring.index('public int Remove(')]
-assert save.index('vault.Add(fresh,value)')<save.index('.Count(x=>x==fresh)!=1')<save.index('vault.Activate(fresh.User)')<save.index('vault.Active!=fresh.User')<save.index('Pending=false')<save.index('Sweep(older,')
-failed=save[save.index('} catch {'):save.index('Pending=false')]
+assert save.index('vault.Add(fresh,value)')<save.index('.Count(x=>x==fresh)!=1')<save.index('vault.Activate(fresh.User)')<save.index('vault.Active!=fresh.User')<save.index('Sweep(older,')<save.rindex('Commit();')<save.index('Pending=false')
+failed=save[save.index('} catch {'):save.index('        // The new key is in use.')]
 assert save.count('Sweep(')==1 and 'vault.Remove(fresh)' in failed and 'older' not in failed and 'vault.Activate(previous)' in failed and ring.count('vault.Add(')==1
 assert 'Slot(x.User,owner)' in ring and 'Slot(slot,owner)' in ring and ring.index('vault.Activate(null)')<ring.index('if(vault.Active!=null) throw')<ring.index('Sweep(mine,')
 # Ownership needs the exact name form and the private record. A lookalike name is foreign.
@@ -99,7 +99,21 @@ assert save.index('if(!Hex(owner)) throw')<save.index('vault.Enlist(name);')<sav
 # The new entry is withdrawn only on proof that the pointer does not name it, and its record
 # only once the entry is gone. Without that proof nothing is deleted and nothing is read.
 assert failed.index('bool restored=!switching;')<failed.index('try { restored=vault.Active==previous; } catch { }')<failed.index('if(!restored) Doubt=true;\n            else if(fresh!=null) {')<failed.index('vault.Remove(fresh)')<failed.index('if(!vault.List().Any(x=>x==fresh)) vault.Delist(fresh.User);')
-assert ring.count('Doubt=true')==1 and ring.count('Doubt=false')==2 and 'return Doubt ? State.Ambiguous :' in ring and ring.count('vault.Delist(')==2
+assert ring.count('Doubt=true')==1 and ring.count('blocked=false')==1 and ring.count('Commit();')==3 and 'return Doubt ? State.Ambiguous :' in ring and ring.count('vault.Delist(')==2
+begin=member(ring,'bool BeginChange(')
+commit=member(ring,'void Commit(')
+remove=member(ring,'public int Remove(')
+assert begin.index('prior |= vault.Unresolved;')<begin.index('vault.Unresolved=true;')<begin.index('if(!vault.Unresolved) throw')
+assert commit.index('vault.Unresolved=false;')<commit.index('if(vault.Unresolved) throw')<commit.index('vault.Unresolved=true;')<commit.index('blocked=false;')
+assert ring.count('vault.Unresolved=false;')==1 and 'return blocked || vault.Unresolved;' in ring
+assert save.index('BeginChange();')<save.index('vault.Claim()')<save.index('Prune(owner,older)')<save.index('vault.Enlisted.Count>=Capacity')<save.index('vault.Enlist(name)')
+assert 'if(restored && !prior) Commit();' in failed
+assert remove.index('BeginChange();')<remove.index('Mine(owner)')<remove.index('vault.Activate(null)')<remove.index('Sweep(mine,')<remove.index('Prune(owner,remaining)')<remove.index('Commit();')
+assert 'if(vault.List().Any(x=>x.Resource==Resource && x.User==user)) throw' in ring
+assert 'public const int Capacity=16;' in ring and 'list.Count>Keyring.Capacity' in locker
+assert 'Settings()[Journal]=value;' in locker and 'marker is bool flag ? flag : throw' in locker
+assert 'catch' not in locker and 'store.ContainsKey(Pointer) || store.ContainsKey(Record)' in locker
+assert code.count('keys.CanDeliver()')==2 and 'Current(Mine(owner),owner)?.User==readSlot && !Doubt' in ring
 assert 'try { vault.Remove(entry); removed++; } catch { complete=false; continue; }' in ring
 assert 'store[Pointer]=user' in locker and 'if(!Keyring.Slot(user,Owner) || !Enlisted.Contains(user)) throw' in locker and locker.count('store[')==3
 assert locker.count('Keyring.Slot(')==3 and 'store[Record]=string.Join' in locker and 'Uri.IsHexDigit' not in source

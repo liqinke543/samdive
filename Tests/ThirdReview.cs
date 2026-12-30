@@ -215,6 +215,7 @@ static class ThirdReview {
     }
 
     sealed class FakeVault:IVault {
+        public bool Unresolved {get;set;}
         public readonly Dictionary<Secret,string> Items=new();
         public string? Tag;
         public bool Claimable=true,Broken;
@@ -294,7 +295,7 @@ static class ThirdReview {
         var store=new FakeVault();
         var keys=new Keyring(store);
         keys.Save(A);
-        var s=new Session{Draft="x"};
+        var s=new Session(); s.Switch(Service.DeepSeek); s.Draft="x";
         long probing=s.Begin(Phase.Checking);
         var caps=await new DeepSeek(keys.Take(),http,s.Transport(a=>{a();return true;},()=>true),null,null).Probe(default);
         s.Checked(probing,caps);

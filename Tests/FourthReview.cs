@@ -23,6 +23,7 @@ static class FourthReview {
 
     // Fake credential locker with one failure switch per step of a save.
     sealed class Store:IVault {
+        public bool Unresolved {get;set;}
         public readonly Dictionary<Secret,string> Items=new();
         public readonly List<Secret> Revealed=new();
         public readonly HashSet<Secret> Stuck=new();
@@ -176,7 +177,7 @@ static class FourthReview {
         var vault=new Store();
         var ring=new Keyring(vault);
         ring.Save(A);
-        var s=new Session{Draft="x"};
+        var s=new Session(); s.Switch(Service.DeepSeek); s.Draft="x";
         var caps=await Probed(s,ring,http);
         Check(wire.Calls==1 && !ring.Pending,"checked with A");
         // B is typed and not saved. Neither A nor B may be read or sent.

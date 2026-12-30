@@ -123,7 +123,9 @@ public sealed partial class Desk : Window {
         if(!s.Editable || !keys.Pending) return;
         Reset(Phase.Ready,"");
         keys.Discard();
-        Keyed(); Render("已放弃未保存的输入。继续使用此前保存并检查过的密钥");
+        var state=Keyed();
+        Render(state==Keyring.State.Stored && s.Capabilities!=null?"已放弃未保存的输入，继续使用已核对的密钥":
+            "已放弃未保存的输入。请核对 DeepSeek 密钥状态并重新检查服务");
     }
     void Example(object sender,RoutedEventArgs e) {
         if(s.Editable && s.Draft.Length==0) Draft.Text="整理评审会议三项待办";
@@ -239,8 +241,8 @@ public sealed partial class Desk : Window {
         try { keys.Save(value);
             note=keys.Status()==Keyring.State.Stored?"已保存到 Windows 凭据库，请重新检查服务":"已写入，但无法确认当前条目，请移除后重新保存";
             if(keys.Leftover) note+="。旧条目未能清除，已不再读取"; }
-        catch(ArgumentException) { note="未保存，此前保存的密钥保持不变。密钥应为 8 至 512 个可见 ASCII 字符"; }
-        catch { note=keys.Doubt?"保存结果无法确认，已停止读取本应用的密钥。请点“移除已保存密钥”后重新保存":"未保存，此前保存的密钥保持不变。系统凭据库不可用，或无法确认条目归属"; }
+        catch(ArgumentException) { note="未保存。密钥应为 8 至 512 个可见 ASCII 字符。使用前须重新检查 DeepSeek 服务"; }
+        catch { note=keys.Doubt?"保存结果无法确认，已停止读取本应用的密钥。请点“移除已保存密钥”后重新保存并检查 DeepSeek 服务":"未保存。请核对凭据库，若登记已满请先移除本应用密钥再保存。使用前须重新检查 DeepSeek 服务"; }
         value="";
         Keyed(); Render(note);
     }
@@ -250,7 +252,7 @@ public sealed partial class Desk : Window {
         s.Rekey();
         string note;
         try { note=keys.Remove()>0?"已移除本应用保存的密钥，请重新检查服务":"没有本应用保存的密钥"; }
-        catch { note="移除未完成，已停止读取本应用的条目，请重试或在 Windows 凭据管理器核对"; }
+        catch { note="移除未完成，已停止读取。请再次移除并确认，保存后重新检查 DeepSeek 服务"; }
         Keyed(); Render(note);
     }
     IProvider Provider(string key,Request? request=null) {
@@ -260,7 +262,7 @@ public sealed partial class Desk : Window {
             Service.Codex=>new Codex(()=>new Stdio(),Isolation.Unavailable),
             Service.DeepSeek=>new DeepSeek(key,http,request?.Delivery ??
                 s.Transport(a=>queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,()=>a()),
-                    ()=>!exiting && keys.Revision==version && GetForegroundWindow()==h),request,s.Capabilities),
+                    ()=>!exiting && keys.Revision==version && keys.CanDeliver() && GetForegroundWindow()==h),request,s.Capabilities),
             _=>new Unknown()
         };
     }
@@ -307,7 +309,7 @@ public sealed partial class Desk : Window {
             var queue=DispatcherQueue;
             long version=keys.Revision;
             request=s.Bind(request,a=>queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,()=>a()),()=>
-                !exiting && keys.Revision==version && GetForegroundWindow()==h && (request.Image==null || (Valid(target) && GetForegroundWindow()==h && s.Window==target!.H)));
+                !exiting && keys.Revision==version && (s.Target!=Service.DeepSeek || keys.CanDeliver()) && GetForegroundWindow()==h && (request.Image==null || (Valid(target) && GetForegroundWindow()==h && s.Window==target!.H)));
             // The stored key is read here, on the dispatcher and inside the submitted round. No later read exists.
             var provider=Provider(s.Target==Service.DeepSeek?keys.Take():"",request);
             Render(request.Image==null?"只发送文字":"已消费一帧授权");

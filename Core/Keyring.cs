@@ -3,7 +3,9 @@ namespace Samdive;
 public sealed record Secret(string Resource,string User);
 // System credential facility. A secret value crosses this boundary only in Add and Reveal.
 public interface IVault {
-    // Random non-secret marker kept in the app's private settings. Null when it cannot be confirmed.
+    // Package-private write-ahead flag. A failed settings read must throw, never mean false.
+    bool Unresolved {get;set;}
+    // Null means absent. An unavailable settings store must throw.
     string? Owner {get;}
     string? Claim();
     IReadOnlyList<Secret> List(); // names for Keyring.Resource only, never values
@@ -44,10 +46,45 @@ public sealed class Keyring(IVault vault) {
     public bool Pending {get;private set;}
     // The last save switched to the new key but could not remove an older owned entry.
     public bool Leftover {get;private set;}
-    // A save failed after the switch had started and the pointer could not be proven restored.
-    // Which key is in use is then unknown: nothing is read and nothing more is deleted until
-    // the user removes the stored key or saves again.
-    public bool Doubt {get;private set;}
+    public const int Capacity=16;
+    // In-memory protection also covers a failed attempt to persist the journal.
+    bool blocked;
+    string? readSlot;
+    public bool Doubt {
+        get { try { return blocked || vault.Unresolved; } catch { return true; } }
+        private set => blocked=value;
+    }
+    // A previously interrupted mutation is not resolved by another failed save.
+    bool BeginChange() {
+        Revision++;
+        readSlot=null;
+        bool prior=blocked;
+        blocked=true;
+        try {
+            prior |= vault.Unresolved;
+            vault.Unresolved=true;
+            if(!vault.Unresolved) throw new ServiceError(Fault.Login);
+            return prior;
+        } catch { throw new ServiceError(Fault.Login); }
+    }
+    void Commit() {
+        try {
+            vault.Unresolved=false;
+            if(vault.Unresolved) throw new ServiceError(Fault.Login);
+        } catch {
+            // A write may have taken effect even if its acknowledgement was lost.
+            try { vault.Unresolved=true; } catch { }
+            throw new ServiceError(Fault.Login);
+        }
+        blocked=false;
+    }
+    public bool CanDeliver() {
+        try {
+            if(Pending || Doubt || readSlot==null) return false;
+            var owner=vault.Owner;
+            return Current(Mine(owner),owner)?.User==readSlot && !Doubt;
+        } catch { return false; }
+    }
     public void Typed()=>Pending=true;
     public void Discard()=>Pending=false;
     static bool Hex(string text)=>text.Length==32 && text.All(c=>c is >='0' and <='9' or >='a' and <='f');
@@ -65,36 +102,50 @@ public sealed class Keyring(IVault vault) {
     }
     Secret? Current(List<Secret> mine,string? owner) {
         string? slot=vault.Active;
-        return owner!=null && slot!=null && Slot(slot,owner) ? mine.FirstOrDefault(x=>x.User==slot) : null;
+        return owner!=null && slot!=null && Slot(slot,owner) ? mine.SingleOrDefault(x=>x.User==slot) : null;
     }
     public State Status() {
         try {
             string? owner=vault.Owner;
             var mine=Mine(owner);
+            if(vault.Unresolved) return State.Ambiguous;
             return Doubt ? State.Ambiguous : Current(mine,owner)!=null ? State.Stored : mine.Count==0 ? State.Missing : State.Ambiguous;
         } catch { Foreign=0; return State.Unavailable; }
     }
     public static bool WellFormed(string? value)=>value is {Length:>=8 and <=512} && value.All(c=>c>' ' && c<127);
     public string Take() {
+        readSlot=null;
         if(!Pending && !Doubt) {
             try {
                 string? owner=vault.Owner;
-                if(Current(Mine(owner),owner) is Secret entry && vault.Reveal(entry) is string value && WellFormed(value)) return value;
+                if(Current(Mine(owner),owner) is Secret entry && !Doubt && vault.Reveal(entry) is string value && WellFormed(value)) {
+                    readSlot=entry.User;
+                    if(CanDeliver()) return value;
+                }
             } catch { }
         }
         throw new ServiceError(Fault.Login);
+    }
+    void DropEmpty(string user) {
+        if(vault.List().Any(x=>x.Resource==Resource && x.User==user)) throw new ServiceError(Fault.Login);
+        vault.Delist(user);
+        if(vault.Enlisted.Contains(user)) throw new ServiceError(Fault.Login);
+    }
+    void Prune(string? owner,List<Secret> mine) {
+        foreach(var name in vault.Enlisted.ToArray())
+            if(Slot(name,owner) && !mine.Any(x=>x.User==name)) DropEmpty(name);
     }
     int Sweep(IEnumerable<Secret> entries,out bool complete) {
         int removed=0; complete=true;
         foreach(var entry in entries) {
             try { vault.Remove(entry); removed++; } catch { complete=false; continue; }
-            try { vault.Delist(entry.User); } catch { }
+            try { DropEmpty(entry.User); } catch { complete=false; }
         }
         return removed;
     }
     public Saved Save(string value) {
         if(!WellFormed(value)) throw new ArgumentException("format");
-        Revision++;
+        bool prior=BeginChange();
         Secret? fresh=null; string? previous=null; bool switching=false;
         List<Secret> older;
         try {
@@ -102,6 +153,8 @@ public sealed class Keyring(IVault vault) {
             if(!Hex(owner)) throw new ServiceError(Fault.Login);
             older=Mine(owner);
             previous=vault.Active;
+            Prune(owner,older);
+            if(vault.Enlisted.Count>=Capacity) throw new ServiceError(Fault.Login);
             var name=owner+"."+Guid.NewGuid().ToString("N");
             // Recorded first, and the record confirmed, so no entry of ours exists unrecorded.
             vault.Enlist(name);
@@ -129,25 +182,35 @@ public sealed class Keyring(IVault vault) {
                 // The record goes only once the entry is proven gone.
                 try { if(!vault.List().Any(x=>x==fresh)) vault.Delist(fresh.User); } catch { }
             }
+            if(restored && !prior) Commit();
             throw new ServiceError(Fault.Login);
         }
-        Pending=false; Doubt=false;
         // The new key is in use. Older owned entries are now leftovers and are never read again.
         Sweep(older,out bool complete);
+        try {
+            var confirmed=vault.Owner;
+            if(vault.Active!=fresh.User || Current(Mine(confirmed),confirmed)!=fresh) throw new ServiceError(Fault.Login);
+            Commit();
+        } catch { throw new ServiceError(Fault.Login); }
+        Pending=false;
         Leftover=!complete;
         return complete ? Saved.Clean : Saved.Leftover;
     }
     public int Remove() {
-        Revision++;
+        BeginChange();
         try {
-            var mine=Mine(vault.Owner);
-            if(mine.Count==0 && !Doubt) return 0;
+            var owner=vault.Owner;
+            var mine=Mine(owner);
             // Clear the pointer first, and confirm it, so a partly removed set can never be read.
             vault.Activate(null);
             if(vault.Active!=null) throw new ServiceError(Fault.Login);
             int removed=Sweep(mine,out bool complete);
             if(!complete) throw new ServiceError(Fault.Login);
-            Doubt=false;
+            var remaining=Mine(owner);
+            if(remaining.Count!=0 || vault.Active!=null) throw new ServiceError(Fault.Login);
+            Prune(owner,remaining);
+            Commit();
+            Leftover=false;
             return removed;
         } catch(Exception e) when(e is not ServiceError) { throw new ServiceError(Fault.Login); }
     }

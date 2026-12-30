@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1-fix4']
+    branches: ['dev/windows-v1-fix5']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix4' && github.run_attempt == '1'
+    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix5' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -30,6 +30,8 @@ jobs:
           # Normalize Windows path separators for the mutation fixture comparisons.
           python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
           if ($LASTEXITCODE) { throw 'Mutation checks failed' }
+          python -B Tests/restart_model.py
+          if ($LASTEXITCODE) { throw 'Restart model failed' }
           & ./Tests/Build.Tests.ps1
           & ./Tests/Package.Tests.ps1
       - name: Build and verify unsigned intermediate

@@ -83,39 +83,60 @@ public static class Desktop {
 // every credential operation is refused.
 public sealed class Locker : IVault {
     const string Slot="CredentialOwner",Pointer="CredentialSlot",Record="CredentialSlots";
-    static IDictionary<string,object>? Settings() {
-        try { return Windows.Storage.ApplicationData.Current.LocalSettings.Values; } catch { return null; }
+    const string Journal="CredentialChangePending";
+    static IDictionary<string,object> Settings()=>Windows.Storage.ApplicationData.Current.LocalSettings.Values;
+    static string? ReadName(string key,int length) {
+        if(!Settings().TryGetValue(key,out var item)) return null;
+        return item is string text && text.Length==length ? text : throw new ServiceError(Fault.Login);
     }
-    public string? Owner => Settings() is {} store && store.TryGetValue(Slot,out var value) && value is string {Length:32} tag ? tag : null;
+    public bool Unresolved {
+        get {
+            var store=Settings();
+            // Pre-journal installations cannot prove whether their last switch finished.
+            if(!store.TryGetValue(Journal,out var marker)) return store.ContainsKey(Pointer) || store.ContainsKey(Record);
+            return marker is bool flag ? flag : throw new ServiceError(Fault.Login);
+        }
+        set => Settings()[Journal]=value;
+    }
+    public string? Owner => ReadName(Slot,32);
     public string? Claim() {
         if(Owner is string known) return known;
-        if(Settings() is not {} store) return null;
-        store[Slot]=Guid.NewGuid().ToString("N");
-        return Owner;
+        var store=Settings();
+        if(store.ContainsKey(Pointer) || store.ContainsKey(Record)) throw new ServiceError(Fault.Login);
+        var tag=Guid.NewGuid().ToString("N");
+        store[Slot]=tag;
+        return Owner==tag ? tag : throw new ServiceError(Fault.Login);
     }
-    public string? Active => Settings() is {} store && store.TryGetValue(Pointer,out var value) && value is string {Length:65} user ? user : null;
+    public string? Active => ReadName(Pointer,65);
     // Only a name derived from the owner tag (tag, dot, 32 hex digits) is ever stored here.
     public void Activate(string? user) {
-        if(Settings() is not {} store) throw new ServiceError(Fault.Login);
+        var store=Settings();
         if(user==null) { store.Remove(Pointer); return; }
         if(!Keyring.Slot(user,Owner) || !Enlisted.Contains(user)) throw new ServiceError(Fault.Login);
         store[Pointer]=user;
     }
     // Names only, never values. Anything that is not an exact name under the current tag is dropped on read.
-    public IReadOnlyList<string> Enlisted => Settings() is not {} store ? throw new ServiceError(Fault.Login) :
-        store.TryGetValue(Record,out var value) && value is string text ? text.Split(';').Where(x=>Keyring.Slot(x,Owner)).Distinct().ToList() : new List<string>();
+    public IReadOnlyList<string> Enlisted {
+        get {
+            if(!Settings().TryGetValue(Record,out var value)) return Array.Empty<string>();
+            if(value is not string text) throw new ServiceError(Fault.Login);
+            var owner=Owner ?? throw new ServiceError(Fault.Login);
+            return text.Split(';').Where(x=>Keyring.Slot(x,owner)).Distinct().ToList();
+        }
+    }
     void Write(IDictionary<string,object> store,IEnumerable<string> names) {
         var list=names.ToList();
         // A settings value is small. More than a few names means removals keep failing; refuse to grow.
-        if(list.Count>16) throw new ServiceError(Fault.Login);
+        if(list.Count>Keyring.Capacity) throw new ServiceError(Fault.Login);
         if(list.Count==0) store.Remove(Record); else store[Record]=string.Join(';',list);
     }
     public void Enlist(string user) {
-        if(Settings() is not {} store || !Keyring.Slot(user,Owner)) throw new ServiceError(Fault.Login);
+        var store=Settings();
+        if(!Keyring.Slot(user,Owner)) throw new ServiceError(Fault.Login);
         Write(store,Enlisted.Append(user).Distinct());
     }
     public void Delist(string user) {
-        if(Settings() is not {} store) throw new ServiceError(Fault.Login);
+        var store=Settings();
         Write(store,Enlisted.Where(x=>x!=user));
     }
     // Names only. RetrieveAll does not fail on an empty locker and never loads a password.

@@ -20,6 +20,7 @@ static class FifthReview {
     }
 
     sealed class Store:IVault {
+        public bool Unresolved {get;set;}
         public readonly Dictionary<Secret,string> Items=new();
         public readonly List<Secret> Revealed=new(),Removed=new();
         public readonly List<string> Names=new();
