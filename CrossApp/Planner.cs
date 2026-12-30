@@ -69,7 +69,7 @@ interface IDesk {
     SnapshotPair Snapshot(Role expected);
     // Select an observation scope only. No OS focus changes.
     void Select(Role from,Role to);
-    Reading Read(Role role,Action check);
+    Reading Read(Role role,Action check,long missionEnd);
     void Revoke();
     bool Cleared { get; }
     void Fill(WriteIntent intent,Action submit);
@@ -158,7 +158,7 @@ sealed class Mission(IDesk desk, Goal goal, IPlanner planner, Action<string> rep
     Reading Inspect(Role role) {
         Guard();
         if (!desk.Cleared) throw new Rejected(Failure.Unproven);
-        var r=desk.Read(role,Guard);
+        var r=desk.Read(role,Guard,checked(issued+limit));
         if (!desk.Cleared) throw new Rejected(Failure.Unproven);
         Guard();
         if (r.Stamp!=(role==Role.Orders ? scope.Source : scope.Target))

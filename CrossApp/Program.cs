@@ -9,12 +9,59 @@ using System.Windows.Threading;
 namespace Samdive.CrossApp;
 
 static class Program {
+    // Compact metadata only. Never format an exception, source location or argument.
+    static void ReportLifecycleFault(Exception error) {
+        static string Kind(Exception e) {
+            var type=e.GetType();
+            if (type.IsGenericType) type=type.GetGenericTypeDefinition();
+            return type.FullName ?? "Unknown";
+        }
+        static string Site(StackFrame? frame) {
+            var method=frame?.GetMethod();
+            if (method==null) return "Unknown";
+            string owner=method.DeclaringType?.Name ?? "Unknown";
+            if (method.Name=="MoveNext" && owner.StartsWith('<') && owner.IndexOf('>')>1)
+                return owner[1..owner.IndexOf('>')]+".MoveNext";
+            return owner+"."+method.Name;
+        }
+        try {
+            var inner=error.GetBaseException();
+            var stack=new StackTrace(error,false);
+            string packet=$"X8|{Kind(error)}|{error.HResult:X8}|{Kind(inner)}|{Site(stack.GetFrame(0))}|{Site(stack.GetFrame(1))}";
+            if (packet.Length>250) packet=$"X8|{Kind(error)}|{error.HResult:X8}|{Kind(inner)}|{Site(stack.GetFrame(0))}|Unknown";
+            if (packet.Length<=250) {
+                Console.Error.WriteLine(packet);
+                Console.Error.Flush();
+            }
+        } catch (Exception) { /* Keep the original failure. */ }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args is ["--test"]) return Regression.Run();
+        if (args is ["--test-lifecycle"]) {
+            int reported=0;
+            void ReportOnce(Exception error) {
+                if (System.Threading.Interlocked.Exchange(ref reported,1)==0)
+                    ReportLifecycleFault(error);
+            }
+            AppDomain.CurrentDomain.UnhandledException+=(_,eventArgs)=>{
+                if (eventArgs.ExceptionObject is Exception failure) ReportOnce(failure);
+            };
+            try { return Lifecycle.Run().GetAwaiter().GetResult(); }
+            catch (ExitOrderFailure error) { Console.Error.WriteLine(error.Message); return 4; }
+            catch (Exception error) {
+                ReportOnce(error);
+                throw;
+            }
+        }
+        if (args is ["--fixture-peer" or "--fixture-parent",var fixturePipe,var fixtureTime] &&
+            long.TryParse(fixtureTime,out var fixtureEnd))
+            return Lifecycle.Peer(fixturePipe,fixtureEnd,args[0]=="--fixture-parent").GetAwaiter().GetResult();
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             return 2;
-        if (args is ["--observe"]) return Task.Run(ObserverHost.Child).GetAwaiter().GetResult();
+        if (args is ["--observe",var pipe,var time] && long.TryParse(time,out var until))
+            return Task.Run(()=>ObserverHost.Child(pipe,until)).GetAwaiter().GetResult();
         if (args is ["--orders"] or ["--draft"]) {
             bool source=args[0]=="--orders";
             var field=new TextBox {
