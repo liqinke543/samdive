@@ -1,0 +1,176 @@
+--- a/App/App.xaml.cs
++++ b/App/App.xaml.cs
+@@ -8,8 +8,8 @@
+     RegisteredWaitHandle? watcher;
+     Desk? panel;
+     public App() {
+-        UnhandledException+=(_,e)=>StartupTrace.Fault(e.Exception);
+-        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>StartupTrace.Fault(e.ExceptionObject as Exception);
++        try { UnhandledException+=(_,e)=>StartupTrace.Fault(e.Exception,e); }
++        catch(Exception) { /* Diagnostic subscription only. Continue normal startup. */ }
+         try { StartupTrace.Load(LaunchStep.ApplicationXaml,InitializeComponent); }
+         catch(Exception error) { StartupTrace.Fault(error); throw; }
+         StartupTrace.Mark(LaunchStep.ApplicationReady);
+@@ -37,3 +37,28 @@
+         StartupTrace.Log.Shown();
+     }
+ }
++
++internal static class StartupFailure {
++    static StartupAttempt? attempt;
++
++    [System.Runtime.CompilerServices.ModuleInitializer]
++    internal static void Install() {
++        try {
++            attempt=new StartupAttempt(Environment.TickCount64);
++            AppDomain.CurrentDomain.UnhandledException+=(_,e)=>StartupTrace.Fault(e.ExceptionObject as Exception);
++        } catch(Exception) {
++            // Diagnostic registration is best effort, including before WinUI starts.
++        }
++    }
++
++    internal static void Save(int step,Exception? error,Microsoft.UI.Xaml.UnhandledExceptionEventArgs? ui) {
++        attempt?.Run(Environment.TickCount64,()=>{
++            var bytes=System.Text.Encoding.UTF8.GetBytes(StartupRecord.Format(step,error,ui?.Message));
++            var folder=Windows.Storage.ApplicationData.Current.LocalCacheFolder.Path;
++            var path=System.IO.Path.Combine(folder,"startup-"+Guid.NewGuid().ToString("N")+".txt");
++            using var output=new System.IO.FileStream(path,System.IO.FileMode.CreateNew,System.IO.FileAccess.Write,System.IO.FileShare.None);
++            output.Write(bytes);
++            output.Flush(true);
++        });
++    }
++}
+--- /dev/null
++++ b/App/StartupRecord.cs
+@@ -0,0 +1,59 @@
++using System;
++using System.Text.RegularExpressions;
++
++namespace Samdive;
++
++// No exception text, dynamic type names or arbitrary string fields leave this formatter.
++internal static class StartupRecord {
++    static readonly Regex Position=new(
++        @"[\[【]\s*(?:Line|行)\s*[:：]\s*([0-9]{1,5})(?:\s*[,，]\s*|\s+)(?:Position|Column|位置|列)\s*[:：]\s*([0-9]{1,5})\s*[\]】]",
++        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
++
++    internal static string Format(int step, Exception? error, string? detail=null) {
++        int hr=error?.HResult ?? 0;
++        int inner=error?.InnerException?.HResult ?? 0;
++        string type=error?.GetType().Name switch {
++            "XamlParseException"=>"XamlParseException", "COMException"=>"COMException",
++            "IndexOutOfRangeException"=>"IndexOutOfRangeException",
++            "ArgumentException"=>"ArgumentException", "InvalidOperationException"=>"InvalidOperationException",
++            "FileNotFoundException"=>"FileNotFoundException","TypeLoadException"=>"TypeLoadException",
++            "TypeInitializationException"=>"TypeInitializationException",
++            "NullReferenceException"=>"NullReferenceException", null=>"Unknown", _=>"Other"
++        };
++        string message="Unhandled startup exception";
++        int line=0, column=0;
++        const int parse=unchecked((int)0x802B000A);
++        if(hr==parse || inner==parse || type=="XamlParseException" || step is 1 or 5) {
++            message=hr==parse || inner==parse || type=="XamlParseException"
++                ? "XAML parsing failed" : "XAML initialization failed";
++            foreach(var text in new[]{detail,error?.Message,error?.InnerException?.Message}) {
++                if(text is null || text.Length>4096) continue;
++                if(text.Contains("StaticResource",StringComparison.OrdinalIgnoreCase))
++                    message="XAML exception mentions StaticResource";
++                else if(text.Contains("XamlControlsResources",StringComparison.OrdinalIgnoreCase))
++                    message="XAML exception mentions XamlControlsResources";
++                var match=Position.Match(text);
++                if(line==0 && match.Success) {
++                    line=int.Parse(match.Groups[1].Value,System.Globalization.CultureInfo.InvariantCulture);
++                    column=int.Parse(match.Groups[2].Value,System.Globalization.CultureInfo.InvariantCulture);
++                }
++            }
++        }
++        return FormattableString.Invariant($"stage={step} type={type} HRESULT=0x{hr:X8} inner=0x{inner:X8} message={message} line={line} column={column}\n");
++    }
++}
++
++// One irrevocable claim before formatting or creating a file, even if the
++// operation fails after partial output. Admission interval is [0,60000) ms.
++internal sealed class StartupAttempt(long started) {
++    int claimed;
++    internal void Run(long now,Action write) {
++        long elapsed=now-started;
++        if(elapsed<0 || elapsed>=60000 ||
++            System.Threading.Interlocked.CompareExchange(ref claimed,1,0)!=0) return;
++        try { write(); }
++        catch(Exception) {
++            // Do not retry a possibly successful write or obscure the application fault.
++        }
++    }
++}
+--- a/App/StartupTrace.cs
++++ b/App/StartupTrace.cs
+@@ -51,9 +51,17 @@
+         Log.Stage((int)step);
+     }
+ 
++    internal static int CurrentStep=>Volatile.Read(ref current);
++
+     [NonEvent]
+-    internal static void Fault(Exception? error) {
+-        Log.Failure(Volatile.Read(ref current),error?.HResult ?? 0,error?.InnerException?.HResult ?? 0);
++    internal static void Fault(Exception? error,Microsoft.UI.Xaml.UnhandledExceptionEventArgs? ui=null) {
++        int step=CurrentStep;
++        try {
++            Log.Failure(step,error?.HResult ?? 0,error?.InnerException?.HResult ?? 0);
++        } catch(Exception) {
++            // A failed ETW provider must not prevent the local attempt or replace the fault.
++        }
++        StartupFailure.Save(step,error,ui);
+     }
+ 
+     [NonEvent]
+--- a/Tests/Program.cs
++++ b/Tests/Program.cs
+@@ -9,6 +9,39 @@
+ }
+ // Clean child-process modes for the native gate lookup. See build.ps1.
+ if(args.Length==1 && args[0].StartsWith("--gate-")) Environment.Exit(GateProbe.Run(args[0]));
++var privateText="SENSITIVE-TEST-987";
++var parseFailure=new System.Runtime.InteropServices.COMException(privateText+" StaticResource [Line: 12 Position: 9]",unchecked((int)0x802B000A));
++var report=StartupRecord.Format(5,parseFailure);
++Assert(report=="stage=5 type=COMException HRESULT=0x802B000A inner=0x00000000 message=XAML exception mentions StaticResource line=12 column=9\n");
++Assert(StartupRecord.Format(1,null,privateText+"【行：7，列：23】").EndsWith("line=7 column=23\n"));
++Assert(StartupRecord.Format(5,new Exception(privateText+" [Line: 123456 Position: 3]")).EndsWith("line=0 column=0\n"));
++Assert(!StartupRecord.Format(1,new Exception(privateText,parseFailure)).Contains(privateText));
++Assert(StartupRecord.Format(10,new IndexOutOfRangeException(privateText)).Contains("type=IndexOutOfRangeException"));
++{
++    const long start=500000;
++    foreach(long offset in new long[]{-1,0,59999,60000,60001}) {
++        int calls=0;
++        var gate=new StartupAttempt(start);
++        gate.Run(start+offset,()=>calls++);
++        Assert(calls==(offset is 0 or 59999 ? 1 : 0));
++    }
++    foreach(var failurePoint in new[]{"create","write","flush","dispose","success"}) {
++        var gate=new StartupAttempt(start);
++        int attempts=0;
++        gate.Run(start,()=>{
++            attempts++;
++            foreach(var phase in new[]{"create","write","flush","dispose"}) {
++                if(phase==failurePoint) throw new IOException("synthetic storage failure");
++            }
++        });
++        gate.Run(start+1,()=>attempts++);
++        Assert(attempts==1);
++    }
++    var race=new StartupAttempt(start);
++    int wins=0;
++    Parallel.For(0,64,_=>race.Run(start,()=>Interlocked.Increment(ref wins)));
++    Assert(wins==1);
++}
+ var s=new Session();
+ s.Checked(s.Begin(Phase.Checking),new("synthetic",true));
+ foreach(var invalid in new[]{" ",new string('x',601)}) {
+--- a/Tests/Tests.csproj
++++ b/Tests/Tests.csproj
+@@ -1,4 +1,5 @@
+ <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
++ <ItemGroup><Compile Include="../App/StartupRecord.cs" Link="StartupRecord.cs"/></ItemGroup>
+ </Project>

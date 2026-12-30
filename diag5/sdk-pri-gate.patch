@@ -1,0 +1,932 @@
+--- /dev/null
++++ b/Tests/PRI-GATE.md
+@@ -0,0 +1,163 @@
++# Pre-signing PRI evidence
++
++Run the existing source, mutation, build and package checks on every tree.
++The mutation suite includes the in-memory source inventory tests through
++audit.py. Use the deployed SDK version from the reviewed project AND the
++locked application dependency graph. Never pick a layout by trying files
++until one exists. For Microsoft.WindowsAppSDK 1.8.260317003 win-x64 the
++approved layout is exactly four root entries, case-sensitive.
++
++- resources.pri (produced by the application build)
++- Microsoft.UI.Xaml.Controls.pri
++- Microsoft.UI.pri
++- Microsoft.WindowsAppRuntime.pri
++
++The old Microsoft.UI.Xaml.pri checks remain for that filename. They never
++authorize fallback on this SDK. A future layout requires independent SDK
++evidence and a reviewed version mapping. The original check mistook a
++possible library filename for a requirement of this SDK. The new rule
++requires three exact source matches in addition to stage/unpack equality.
++A rename, alias copy, extra PRI anywhere or matched pair of forged files
++cannot establish provenance.
++
++## Independent inventory
++
++Approval is a separate operation from signing. The independent reviewer
++must reconcile two sources before publishing the protected inventory pin.
++
++1. Use the three immutable Preview 4 installation observations in DEVICE in
++   Tests/pri_layout.py. Do not replace them with candidate observations.
++2. On an independent clean builder restore the reviewed App lock using
++   --locked-mode and only https://api.nuget.org/v3/index.json with no
++   alternate caches or fallback. Confirm package signatures with dotnet
++   nuget verify --all, verify repository and signer identity, and record
++   the original package SHA-256 and NuGet contentHash. For each actual x64
++   publish input record the exact member path and uncompressed SHA-256
++   and size. Reject any difference from DEVICE. Check the SDK meta-package
++   itself as well. NuGet contentHash is compared as NuGet's base64 SHA-512
++   value from the lock and fresh restore metadata, not inferred from a
++   raw signed ZIP SHA-256.
++3. The reviewer freezes the exact inventory bytes and releases only their
++   approved SHA-256 through a protected input to a subsequent signing run.
++   No stage-derived approvals. Missing evidence means no signature.
++
++The UTF-8 inventory has exactly sdk (1.8.260317003), rid (win-x64),
++source (the official URL above), sdkContentHash, sdkPackageSha256,
++referenceSha256 (lowercase hash of the independently approved 04 map
++or null when no such approval exists), and files. Each of the three
++exact framework filenames is a key in files with six fields.
++
++| Key | Value |
++| --- | --- |
++| id | Locked Microsoft source package ID for this member |
++| contentHash | Exact base64 NuGet lock and restore value for this package |
++| version | Resolved NuGet version of this package, possibly transitive |
++| packageSha256 | SHA-256 hex of the entire original signed nupkg |
++| members | Array of one exact slash-separated ZIP member path, or two paths for an embedded MSIX/AppX and its inner PRI |
++| sha256 | SHA-256 hex of the uncompressed PRI bytes |
++
++Use original filenames. The feed is a flat directory of lower-case
++id.version.nupkg files from the verified restore. No archives are extracted
++to disk. Unsupported packaging or transformed bytes require review.
++Freeze the SHA-256 of the reviewed inventory bytes in a protected release
++input, independent of the candidate and inaccessible to candidate edits.
++Never compute the expected pin from the submitted manifest in the signing
++job. Do not reuse synthetic data. Use one inventory across all variants.
++This verifier checks the pinned archives against the inventory and lock.
++It reruns dotnet nuget verify --all for each archive and checks its bytes
++against the fresh locked cache. Only a separate authenticated
++review of the original official restore can establish source provenance.
++The verifier cannot establish who selected a pin. Protect the signer,
++tools, lock, project and scripts separately, keep release input roots
++immutable, and do not run candidate-controlled code with signing authority.
++
++## Command contract
++
++Use a fresh detailed MakePri dump bound to the exact unpacked main PRI,
++and a complete authenticated final Csc inventory. Run from a clean tree
++with App/packages.lock.json present. Run in the trusted pre-sign job, with
++immutable input roots. Bind the eventual signature to the very same checked
++unsigned MSIX by digest. No subsequent rebuild or repack is covered.
++
++~~~powershell
++& $python -I -B Tests/startup_resources.py --inputs $finalCsc $dumpXml $stage $unpack --sdk-evidence $inventoryFile $approvedPin $feed $freshNuGetCache $unsignedMsix $beforeCheck $controlsReference
++$resourceExit = $LASTEXITCODE
++if ($resourceExit -ne 0) { throw "PRI verification blocked signing ($resourceExit)" }
++~~~
++
++Pass the SHA-256 taken before unpacking as $beforeCheck. Verify it again
++immediately before signing. MakePri must generate both XML files in a
++fresh protected directory, controls-detailed.xml next to the main dump,
++from that exact unpack. Pass NONE for an absent reference outside 04.
++For build.ps1 signing provide -FinalCsc, -PriInventory, -PriInventoryPin
++and for 04 also -ControlsReference.
++The trusted final Csc capture must populate that inventory path for this
++specific build before the signing block. Use absolute local paths and a
++trusted python.exe on PATH. PrepareLocks and unsigned CI have no authority
++to sign. External signing workflows must still run the same mandatory gate.
++
++Only zero is eligible to proceed to the remaining gates. Two means
++unverified, including failed source, map, payload or provenance assertions.
++Other nonzero codes, missing execution or absent evidence also block.
++The older five-argument call cannot authorize signing without evidence.
++Explicit pairs (two paths alone or the older five positional paths)
++are diagnostic only and exit 2 even on success. They cannot be combined
++with signing inputs. Do not skip this check on any variant.
++
++Run python -I -B Tests/pri_cli_tests.py NEW_SCRATCH_DIRECTORY on each
++unsigned CI tree as well as audit.py, mutate.py and restart_model.py.
++The isolated test process substitutes only the fixture device values
++and archive signature operation for synthetic cases. No test option
++exists on the release checker. Do not use fixture output for approval.
++
++## Independent detailed map check for the Controls trial
++
++The existing project XPath is a preliminary check only. Do not approve
++04 from its result alone. Require the following separate evidence before
++signing. Run MakePri dump /dt detailed /if INPUT /of OUTPUT independently
++on the verified Controls member, the control main PRI, the trial main PRI
++and its unpacked copy. Use new XML paths, save each native exit code
++immediately and bind each dump to its input SHA-256.
++
++1. Derive expected keys from the trusted Controls dump and observed failing
++   resource URI or a reviewed same-SDK reference. Freeze the exact mapping
++   of the source map and relative key segments into Samdive.Windows.Test
++   before examining trial results. If the mapping or key is unknown, report
++   unverified. Do not accept a suffix, partial match or a guessed theme name.
++2. For each key walk direct ResourceMapSubtree children from that unique
++   ResourceMap, one exact name segment at a time, then require one direct
++   NamedResource with the final segment. Check its full URI when present.
++   Reject duplicates, missing segments and misplaced same-name subtrees.
++3. Require nonempty direct Candidate lists. Compare multiplicities, types,
++   complete qualifier sets and values to the approved mapping. Check
++   zh-CN, scale-200 and neutral fallback where applicable. Verify actual
++   resolved package-relative Path bytes or decoded embedded data hashes.
++   A candidate referencing the PRI file alone is insufficient. Missing
++   data, unexplained changes or unresolved keys are not a pass.
++4. Record exact source/target counts, missing and additional keys, and
++   verify differences against the control. Preserve all page and main PRI
++   checks. Resource evidence cannot prove actual activation or UI response.
++
++
++### Required 04 mapping format
++
++Use a separately approved UTF-8 JSON object with exactly sourceMap and
++keys. sourceMap is the trusted Controls resource map name. keys is a
++nonempty array. Each row has source and target (arrays of exact path
++segments ending in the resource name) and candidates (a nonempty array
++of unique fingerprint strings). The target map is Samdive.Windows.Test.
++Map ALL source keys and all destination keys except the two page paths.
++Unmapped entries, no independent reference, duplicate names on the path,
++partial candidate lists, unsupported representations or a project change
++block signing. The known project file hashes use LF normalization.
++
++Each fingerprint is lowercase SHA-256 of the compact ASCII JSON returned
++by canonical() in Tests/controls_map.py, a colon, then lowercase SHA-256
++of the candidate data. The first digest covers the candidate's tag,
++sorted attributes, text and recursively ordered children, including all
++qualifiers. The second covers UTF-8 string bytes, explicitly base64
++encoded embedded bytes or actual package-relative file bytes. Derive
++expected hashes only from independent trusted SDK/reference extracts.
++The source and target must both match. Exact equality is conservative.
++If the SDK rewrites paths, changes qualifier serialization or omits
++values, stop for review. Never auto-approve the candidate dump.
+--- a/Tests/StartupSmoke.md
++++ b/Tests/StartupSmoke.md
+@@ -102,18 +102,13 @@
+ 
+ ## Integration contract
+ 
+-Run Tests/startup_resources.py with five positional paths, in order
+-App.g.cs, Desk.g.cs (final generated files containing InitializeComponent),
+-the detailed MakePri dump from the exact packaged resources.pri, publish
+-root, and unpacked or installed package root. The trusted build harness must
+-bind the dump to that PRI by hash and retain the generated sources. Request
+-MakePri dump /dt detailed in a new evidence directory. The existing build
+-checks page names and copy equality only. This additional offline checker
+-expects ms-appx:///App.xaml and ms-appx:///Desk.xaml, root Path candidates
+-in the identity's Files subtree, and matching standalone Microsoft.UI.Xaml.pri
+-files. A different SDK schema, merged framework index or absent artifacts
+-requires review. Do not conclude from missing standalone evidence that the
+-runtime failed. Record the resource check independently of UI reproduction.
++Run Tests/startup_resources.py with --inputs final-csc.json, a detailed
++MakePri dump from the exact packaged resources.pri, publish root, unpack
++root and --sdk-evidence manifest pin feed cache unsigned beforeDigest reference. See PRI-GATE.md for the
++independent trust inputs. Preserve generated sources and bind the dump to
++the PRI by hash. Require ms-appx:///App.xaml and ms-appx:///Desk.xaml and
++root Path candidates in the package Files subtree. Record this result
++separately from interactive reproduction. Every nonzero exit blocks signing.
+ 
+ Use a fresh Windows PowerShell 5.1 x64 -NoProfile -MTA host per variant,
+ with a 240 s external watchdog. Treat timeout, missing completion or host
+--- a/Tests/audit.py
++++ b/Tests/audit.py
+@@ -321,4 +321,33 @@
+             unit.replace(generated,'\n#if DEBUG\n'+generated+'\n#else\n'+generated+'\n#endif\n'),
+             unit.replace('Application.', '/* Application.LoadComponent(this, loc); */ Other.')):
+     assert entry_result([('Desk.g.cs',bad)])!='ok'
++runpy.run_path('Tests/pri_layout_tests.py')
++checker=Path('Tests/startup_resources.py').read_text()
++assert "layout['check'](Path(__file__).resolve().parents[1]/'App',publish,payload,evidence)" in checker
++assert "if (publish/'Microsoft.UI.Xaml.pri').exists():" in checker and checker.count('legacy(publish,payload)')==1
++assert 'sys.exit(2)' in checker
++assert script.index('if ($Thumbprint) {') < script.index("Invoke-Checked MakePri.exe @('dump'") < script.index("Invoke-Checked $pythonPath @('-I','-B','Tests/startup_resources.py','--inputs'") < script.index('Package changed during resource checks') < script.index("@('sign'")
++assert "'--sdk-evidence',$PriInventory,$PriInventoryPin,$OfflineFeed" in script
++assert 'if ($LASTEXITCODE -ne 0) { throw' in script
++runpy.run_path('Tests/controls_map_tests.py')
++pri_code=Path('Tests/pri_layout.py').read_text()
++map_code=Path('Tests/controls_map.py').read_text()
++assert "require(len(sys.argv)==14 and sys.argv[1]=='--inputs'" in checker
++assert "require(app=='--inputs'" in checker and "raise ValueError('diagnostic pair only')" in checker
++assert "mapping['enforce'](binding,dump,payload,layout['load'])" in checker
++assert "need(sha(data)==pin)" in map_code and "if project==TRIAL:" in map_code
++assert 'need(direct and len(direct)' in map_code and 'scope.findall(tag)' in map_code
++assert 'attrs.st_nlink==1' in pri_code
++assert 'result[item.relative_to(root).as_posix()] = sha(item.read_bytes())' in [line.strip() for line in pri_code.splitlines()]
++assert 'info.st_size>0' in pri_code and 'stage=inventory(publish)' in pri_code
++assert 'compare(stage,inventory(payload),expected)' in pri_code
++assert 'need(len(evidence)==8' in pri_code and 'if not evidence:' not in pri_code
++assert "metadata['contentHash']==content" in pri_code and 'signed(path)\n        return data' in pri_code
++assert 'sha(package.read_bytes())==before.lower()' in pri_code
++assert '$OfflineFeed,$env:NUGET_PACKAGES,"$run/Samdive.msix",$beforeCheck,$ControlsReference)' in script
++assert script.index('controls-detailed.xml') < script.index('Invoke-Checked $pythonPath')
++assert "need(key in base_ids" in pri_code and 'self supplied evidence' in pri_code
++assert "need((len(data),sha(data))==DEVICE[name]" in pri_code
++assert "sha(data)==row['sha256'].lower()" in pri_code
++assert 'hashes[key]==h' in pri_code
+ print('XML parsed,',len(handlers),'UI handlers found, static boundary checks passed')
+--- /dev/null
++++ b/Tests/controls_map.py
+@@ -0,0 +1,103 @@
++"""04 only. Project identities and mappings come from independent review."""
++from pathlib import Path
++import base64
++import hashlib
++import json
++import re
++import xml.etree.ElementTree as ET
++
++TRIAL='eb62740fdc3f5d506f1c6c555cf1664edc5d8b66a390156a15ee9fd913a6a188'
++OTHERS={'c03f12e03d1292c8223f7cd19258c5e892909c13157bd5433dcbd7a680ad9572',
++        'f1728d7d1bf9146e08e9eab54897d49fd7020e89008d7c258bd480b28c713cbf'}
++APP='Samdive.Windows.Test'
++
++def need(ok):
++    if not ok:
++        raise ValueError('04 mapping evidence')
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++def one(items):
++    need(len(items)==1)
++    return items[0]
++
++def resource(root, name):
++    for e in root.iter():
++        e.tag=e.tag.split('}')[-1]
++    return one([m for m in root.iter('ResourceMap') if m.get('name')==name])
++
++def lookup(root, path):
++    need(isinstance(path,list) and len(path)>0)
++    scope=root
++    for i,part in enumerate(path):
++        need(isinstance(part,str) and part not in ('','.','..') and '/' not in part and '\\' not in part)
++        tag='NamedResource' if i==len(path)-1 else 'ResourceMapSubtree'
++        scope=one([c for c in scope.findall(tag) if c.get('name')==part])
++    uri='ms-resource://'+root.get('name')+'/'+'/'.join(path)
++    need(scope.get('uri',uri)==uri)
++    return scope
++
++def canonical(node):
++    text=node.text or ''
++    if len(node) and not text.strip():
++        text=''
++    need(all(not (c.tail or '').strip() for c in node))
++    return [node.tag,sorted(node.attrib.items()),text,[canonical(c) for c in node]]
++
++def candidate(c, payload):
++    kind=c.get('type')
++    need(kind in ('Path','String','EmbeddedData'))
++    value=one([e for e in c if e.tag in ('Value','Base64Value')])
++    need(len(value)==0 and value.text and value.text.strip())
++    if kind=='Path':
++        path=value.text.replace('\\','/')
++        need(value.tag=='Value' and ':' not in path and not path.lower().endswith('.pri'))
++        need(all(part not in ('','.','..') for part in path.split('/')))
++        f=(payload/path).resolve(strict=True)
++        need(payload.resolve() in f.parents and f.is_file())
++        data=f.read_bytes()
++    elif kind=='EmbeddedData':
++        need(value.tag=='Base64Value' or value.get('encoding')=='base64')
++        data=base64.b64decode(''.join(value.text.split()),validate=True)
++    else:
++        need(value.tag=='Value')
++        data=value.text.encode('utf8')
++    need(data)
++    encoded=json.dumps(canonical(c),ensure_ascii=True,separators=(',',':')).encode()
++    return sha(encoded)+':'+sha(data)
++
++def verify(source,target,ref,payload):
++    need(set(ref)=={'sourceMap','keys'} and ref['sourceMap'] and ref['keys'])
++    src=resource(source,ref['sourceMap'])
++    dst=resource(target,APP)
++    seen=set()
++    originals=set()
++    for row in ref['keys']:
++        need(set(row)=={'source','target','candidates'})
++        want=row['candidates']
++        need(isinstance(want,list) and want and len(set(want))==len(want))
++        need(all(re.fullmatch('[a-f0-9]{64}:[a-f0-9]{64}',v) for v in want))
++        a=lookup(src,row['source'])
++        b=lookup(dst,row['target'])
++        need(a not in originals and b not in seen)
++        originals.add(a)
++        seen.add(b)
++        for node in (a,b):
++            direct=node.findall('Candidate')
++            need(direct and len(direct)==len(list(node.iter('Candidate'))))
++            need(sorted(candidate(c,payload) for c in direct)==sorted(want))
++    pages={lookup(dst,['Files',p+'.xbf']) for p in ('App','Desk')}
++    need(not pages.intersection(seen))
++    need(set(dst.iter('NamedResource'))==seen|pages)
++    need(set(src.iter('NamedResource'))==originals)
++
++def enforce(binding, dump, payload, load):
++    project,digest,reference,pin=binding
++    need(project==TRIAL or project in OTHERS)
++    if project==TRIAL:
++        data=Path(reference).read_bytes()
++        need(sha(data)==pin)
++        verify(ET.parse(dump.with_name('controls-detailed.xml')).getroot(),
++               ET.parse(dump).getroot(),load(data),payload)
++    print('checked unsigned SHA256',digest)
+--- /dev/null
++++ b/Tests/controls_map_tests.py
+@@ -0,0 +1,28 @@
++from pathlib import Path
++import xml.etree.ElementTree as ET
++
++gate={}
++exec(compile(Path('Tests/controls_map.py').read_text(),'Tests/controls_map.py','exec'),gate)
++item='<Candidate type="String"><Qualifier name="Language" value="zh-CN"/><Value>fixture</Value></Candidate>'
++key='<NamedResource name="Theme">'+item+'</NamedResource>'
++branch='<ResourceMapSubtree name="Controls">'+key+'</ResourceMapSubtree>'
++pages='<ResourceMapSubtree name="Files"><NamedResource name="App.xbf"/><NamedResource name="Desk.xbf"/></ResourceMapSubtree>'
++source='<ResourceMap name="Library">'+branch+'</ResourceMap>'
++target='<ResourceMap name="Samdive.Windows.Test">'+pages+branch+'</ResourceMap>'
++row={'source':['Controls','Theme'],'target':['Controls','Theme'],
++     'candidates':[gate['candidate'](ET.fromstring(item),None)]}
++def accepted(xml, rows):
++    try:
++        gate['verify'](ET.fromstring(source),ET.fromstring(xml),{'sourceMap':'Library','keys':rows},None)
++    except ValueError:
++        return False
++    return True
++assert accepted(target,[row])
++for broken in [target.replace(branch,branch*2),target.replace(key,key*2),
++               target.replace(branch,'<ResourceMapSubtree name="Wrong">'+branch+'</ResourceMapSubtree>'),
++               target.replace(item,''),target.replace('zh-CN','en-US'),target.replace('fixture','wrong'),
++               target.replace(item,item*2),target.replace(key,key+'<NamedResource name="Extra"/>')]:
++    assert not accepted(broken,[row])
++assert not accepted(target,[])
++assert not accepted(target,[row,row])
++assert not accepted(target,[dict(row,candidates=['0'*64+':'+'1'*64])])
+--- a/Tests/mutate.py
++++ b/Tests/mutate.py
+@@ -6,6 +6,40 @@
+ import contextlib, io, pathlib, runpy
+ real=pathlib.Path.read_text
+ cases=[
++ ('Tests/pri_layout.py','(len(data),sha(data))==DEVICE[name]','True','installed length ignored'),
++ ('Tests/pri_layout.py','key in base_ids','True','source taken only from RID union'),
++ ('Tests/pri_layout.py','hashes[key]==h','True','disagreeing target hash'),
++ ('Tests/startup_resources.py', "len(sys.argv)==14 and sys.argv[1]=='--inputs'", 'len(sys.argv)==14', 'explicit pair accepted'),
++ ('Tests/startup_resources.py', "mapping['enforce'](", 'disabled(', '04 gate skipped'),
++ ('Tests/controls_map.py', 'if project==TRIAL:', 'if False:', '04 ignored'),
++ ('Tests/controls_map.py', 'need(sha(data)==pin)', 'need(True)', 'untrusted reference'),
++ ('Tests/controls_map.py', 'scope.findall(tag)', 'scope.iter(tag)', 'wrong descendant'),
++ ('Tests/controls_map.py', 'need(direct and len(direct)', 'need(len(direct)', 'empty candidate allowed'),
++ ('Tests/controls_map.py', '==sorted(want)', '!=None', 'candidate mismatch'),
++ ('Tests/controls_map.py', "set(dst.iter('NamedResource'))==seen|pages", 'True', 'unknown framework key'),
++ ('Tests/pri_layout.py', 'attrs.st_nlink==1', 'True', 'hard link accepted'),
++ ('Tests/pri_layout.py', 'info.st_size>0', 'True', 'empty PRI accepted'),
++ ('Tests/pri_layout.py', 'sha(item.read_bytes())', 'sha(item.read_bytes()) if info.st_size else DEVICE[item.name][1]', 'substituted approved empty member'),
++ ('Tests/pri_layout.py', '    need(len(evidence)==8', '    if not evidence: return\n    need(len(evidence)==8', 'missing evidence accepted'),
++ ('Tests/pri_layout.py', 'stage=inventory(publish)', 'stage={k:v for k,v in inventory(publish).items() if k in expected or k=="resources.pri"}', 'extra staged PRI filtered'),
++ ('Tests/pri_layout.py', "metadata['contentHash']==content", 'True', 'wrong restore content hash'),
++ ('Tests/pri_layout.py', "hashes[key]==row['contentHash']", 'True', 'wrong locked content hash'),
++ ('Tests/pri_layout.py', 'signed(path)\n        return data', 'return data', 'unsigned feed'),
++ ('Tests/pri_layout.py', 'sha(package.read_bytes())==before.lower()', 'True', 'unbound unsigned digest'),
++ ('build.ps1', '$beforeCheck,$ControlsReference)', '$beforeCheck)', '04 reference not provided'),
++ ('build.ps1','Invoke-Checked $pythonPath','Write-Output $pythonPath','sign without resource checks'),
++ ('build.ps1','if ($LASTEXITCODE -ne 0)','if ($LASTEXITCODE -eq 1)','unverified allowed before signing'),
++ ('Tests/pri_layout.py','sha(raw)==pin.lower()','True','untrusted inventory'),
++ ('Tests/pri_layout.py',"packages.get('microsoft.windowsappsdk')==sdk","True",'SDK lock ignored'),
++ ('Tests/pri_layout.py',"sha(data)==row['packageSha256'].lower()","True",'source package not pinned'),
++ ('Tests/pri_layout.py',"sha(data)==row['sha256'].lower()","True",'source bytes not pinned'),
++ ('Tests/pri_layout.py','stage==unpack','True','unpacked mismatch ignored'),
++ ('Tests/pri_layout.py','set(stage)==set(unpack)==set(expected)','set(stage)==set(unpack)>=set(expected)','unknown PRI accepted'),
++ ('Tests/pri_layout.py','all(stage[k]==v for k,v in expected.items())','True','both copies forged'),
++ ('Tests/pri_layout.py',"stage['resources.pri'] not in expected.values()","True",'main PRI replaced'),
++ ('Tests/startup_resources.py',"layout['check'](","disabled(",'signing evidence omitted'),
++ ('Tests/startup_resources.py','sys.exit(2)','sys.exit(0)','unverified permitted'),
++
+  ('App/StartupTrace.cs','FirstChanceException-=Observe;','','unbounded startup observer'),
+  ('App/Desk.xaml.cs','Root.LayoutUpdated+=OnFirstLayout;','','missing layout signal'),
+  ('App/Desk.xaml.cs','Root.Loaded+=OnRootLoaded;','','missing actual Loaded proof'),
+--- /dev/null
++++ b/Tests/pri_cli_tests.py
+@@ -0,0 +1,129 @@
++"""Run with python -I -B Tests/pri_cli_tests.py NEW_EMPTY_PATH from project root.
++Only this isolated child harness replaces signature verification and device bytes.
++No release pin or trusted output is generated. No files are deleted.
++"""
++import hashlib
++import json
++from pathlib import Path
++import os
++import runpy
++import shutil
++import subprocess
++import sys
++import zipfile
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++root=Path(sys.argv[1]).resolve()
++root.mkdir()
++fixture=runpy.run_path('Tests/pri_layout_tests.py')
++for d in ('Tests','feed','App'):
++    (root/d).mkdir()
++for file in ('pri_layout.py','startup_resources.py','generated_entry.py','controls_map.py'):
++    shutil.copyfile(Path('Tests')/file,root/'Tests'/file)
++shutil.copyfile('App/Samdive.csproj',root/'App/Samdive.csproj')
++(root/'App/packages.lock.json').write_bytes(fixture['lock'])
++for id_,v,data in [('microsoft.windowsappsdk',fixture['sdk'],b'sdk'),('microsoft.synthetic','1.0.0',fixture['archive'])]:
++    d=root/'cache'/id_/v
++    d.mkdir(parents=True)
++    name=id_+'.'+v+'.nupkg'
++    (root/'feed'/name).write_bytes(data)
++    (d/name).write_bytes(data)
++    (d/'.nupkg.metadata').write_text(json.dumps({'contentHash':fixture['content']}))
++data=fixture['files']
++pages='<ResourceMapSubtree name="Files">'
++inputs=[]
++for page in ('App','Desk'):
++    f=root/(page+'.g.cs')
++    f.write_text('namespace Samdive { partial class '+page+' { void InitializeComponent() { var uri = new System.Uri("ms-appx:///'+page+'.xaml"); Application.LoadComponent(this, uri); } } }')
++    inputs.append(dict(path=str(f),sha256=sha(f.read_bytes())))
++    pages+=f'<NamedResource name="{page}.xbf"><Candidate type="Path"><Value>{page}.xbf</Value></Candidate></NamedResource>'
++(root/'inputs.json').write_text(json.dumps(inputs))
++pages+='</ResourceMapSubtree>'
++item='<Candidate type="String"><Value>fixture</Value></Candidate>'
++branch='<ResourceMapSubtree name="Controls"><NamedResource name="Theme">'+item+'</NamedResource></ResourceMapSubtree>'
++(root/'controls-detailed.xml').write_text('<ResourceMap name="Library">'+branch+'</ResourceMap>')
++(root/'map.xml').write_text('<ResourceMap name="Samdive.Windows.Test">'+pages+branch+'</ResourceMap>')
++mapping=runpy.run_path('Tests/controls_map.py')
++fingerprint=mapping['candidate'](mapping['ET'].fromstring(item),None)
++key=['Controls','Theme']
++ref=json.dumps(dict(sourceMap='Library',keys=[dict(source=key,target=key,candidates=[fingerprint])])).encode()
++(root/'ref.json').write_bytes(ref)
++spec=fixture['good']
++spec['referenceSha256']=sha(ref)
++raw=json.dumps(spec).encode()
++(root/'approval.json').write_bytes(raw)
++files={**data,**{k:k.encode() for k in ['resources.pri','App.xbf','Desk.xbf','Samdive.dll','Microsoft.UI.Xaml.dll']}}
++name=next(iter(data))
++with zipfile.ZipFile(root/'unsigned.msix','x') as out:
++    for k,v in files.items():
++        out.writestr(k,v)
++before=sha((root/'unsigned.msix').read_bytes())
++for case in ('stage','ok','missing','empty','extra','legacy','changed','nested','both','both2','linked'):
++    values=dict(files)
++    if case=='missing': values.pop(name)
++    if case=='empty': values[name]=b''
++    if case=='extra': values['extra.pri']=b'bad'
++    if case=='legacy': values['Microsoft.UI.Xaml.pri']=values.pop(name)
++    if case in ('changed','both','both2'): values[name]=b'forged'
++    if case=='nested': values['other/'+name]=values.pop(name)
++    for k,v in values.items():
++        p=root/case/k
++        p.parent.mkdir(exist_ok=True,parents=True)
++        if case=='linked' and k==name:
++            # Link to a separate staged copy so ordinary tests still see a single link.
++            if not (root/'linked-stage').exists():
++                shutil.copytree(root/'stage',root/'linked-stage')
++            os.link(root/'linked-stage'/name,p)
++        else:
++            p.write_bytes(v)
++child="""
++import runpy,sys
++old=runpy.run_path
++def substitute(path,*args,**kwargs):
++    result=old(path,*args,**kwargs)
++    if str(path).endswith('pri_layout.py'):
++        g=result['check'].__globals__
++        g['DEVICE']={k:(len(k.encode()),g['sha'](k.encode())) for k in g['SPLIT']}
++        g['signed']=lambda path:None
++    return result
++runpy.run_path=substitute
++old('Tests/startup_resources.py',run_name='__main__')
++"""
++count=0
++def check(expected=2,stage='stage',payload='ok',pair=False,omit=False,pin=sha(raw),digest=before,real=False,ref='ref.json'):
++    global count
++    args=[sys.executable,'-I','-B']+(['Tests/startup_resources.py'] if real else ['-c',child])
++    args+=['App.g.cs','Desk.g.cs'] if pair else ['--inputs','inputs.json']
++    args+=['map.xml',stage,payload]
++    if not omit:
++        args+=['--sdk-evidence','approval.json',pin,'feed','cache','unsigned.msix',digest,ref]
++    proc=subprocess.run(args,cwd=root,capture_output=True,text=True)
++    if proc.returncode!=expected or proc.stderr or (expected==0 and before not in proc.stdout):
++        raise AssertionError((count,proc.returncode,proc.stdout,proc.stderr))
++    count+=1
++check(0)
++for bad in ('missing','empty','extra','legacy','changed','nested'):
++    check(payload=bad)
++check(stage='both',payload='both2')
++check(omit=True)
++check(pin='0'*64)
++check(stage='extra')
++check(stage='linked-stage',payload='linked')
++check(pair=True)
++check(pair=True,omit=True)
++check(digest='0'*64)
++check(real=True)
++(root/'stage'/'self.json').write_bytes(raw)
++# Confirm the same trusted bytes supplied from a payload root cannot authorize signing.
++args=[sys.executable,'-I','-B','-c',child,'--inputs','inputs.json','map.xml','stage','ok',
++      '--sdk-evidence','stage/self.json',sha(raw),'feed','cache','unsigned.msix',before,'ref.json']
++if subprocess.run(args,cwd=root,capture_output=True).returncode!=2:
++    raise AssertionError('payload supplied its own approval')
++count+=1
++if sha((root/'App/Samdive.csproj').read_bytes().replace(b'\r\n',b'\n'))==mapping['TRIAL']:
++    check(ref='NONE')
++    (root/'map.xml').write_text('<ResourceMap name="Samdive.Windows.Test">'+pages+'</ResourceMap>')
++    check()
++print('CLI fixtures passed',count)
+--- /dev/null
++++ b/Tests/pri_layout.py
+@@ -0,0 +1,192 @@
++"""Offline release evidence. The inventory pin comes from the trusted build harness."""
++from pathlib import Path, PurePosixPath
++import hashlib
++import base64
++import subprocess
++import io
++import json
++import re
++import stat
++import xml.etree.ElementTree as ET
++import zipfile
++
++SDK = '1.8.260317003'
++SPLIT = ('Microsoft.UI.Xaml.Controls.pri','Microsoft.UI.pri','Microsoft.WindowsAppRuntime.pri')
++LAYOUTS = {SDK: SPLIT}  # No other release has an approved layout in this tree.
++
++DEVICE = {
++    SPLIT[0]:(1258296,'70b313c42920a82e31abb988a4fdb3c5d9df55a17ac3d6f0c6e8c1994a66d46e'),
++    SPLIT[1]:(101520,'41249d80516b70abb9d358f45b757aaa0bda48b2d3f203bb7153c3c306dac145'),
++    SPLIT[2]:(8648,'5fb5d93875efaf28a5321483aa977598b72ea0f887c895fa30460f881ba9603e')
++}
++OFFICIAL = 'https://api.nuget.org/v3/index.json'
++
++class Reject(ValueError):
++    pass
++
++def need(test, reason):
++    if not test:
++        raise Reject(reason)
++
++def unique(pairs):
++    result = {}
++    for key, value in pairs:
++        need(key not in result, 'duplicate JSON field')
++        result[key] = value
++    return result
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++def load(data):
++    return json.loads(data.decode('utf-8-sig'),object_pairs_hook=unique)
++
++def locked(project, lock, sdk):
++    refs = [e.get('Version') for e in ET.fromstring(project).iter('PackageReference')
++            if e.get('Include','').lower()=='microsoft.windowsappsdk']
++    need(refs == [sdk] and sdk in LAYOUTS, 'unapproved SDK version')
++    need(ET.fromstring(project).findtext('PropertyGroup/RuntimeIdentifier')=='win-x64','project RID')
++    groups = load(lock)['dependencies']
++    targets = [(tfm,group) for tfm,group in groups.items()
++               if tfm.lower() in ('net10.0-windows10.0.26100','net10.0-windows10.0.26100.0',
++                                  'net10.0-windows10.0.26100/win-x64','net10.0-windows10.0.26100.0/win-x64')]
++    packages = {}
++    base = [g for t,g in targets if '/' not in t]
++    need(len(base)==1 and len(targets)<=2, 'ambiguous or missing target')
++    need(len({name.split('/')[0].lower() for name,_ in targets})==1,'mixed lock targets')
++    hashes = {}
++    for tfm,group in targets:
++        seen = set()
++        for name, item in group.items():
++            key = name.lower()
++            if item['type']=='Project':
++                continue
++            need(key not in packages or packages[key]==item['resolved'], 'inconsistent lock')
++            need(key not in seen, 'duplicate package')
++            seen.add(key)
++            packages[key] = item['resolved']
++            if key!='microsoft.windowsappsdk' and not key.startswith('microsoft.'):
++                continue
++            h=item.get('contentHash')
++            if h is not None:
++                need(len(base64.b64decode(h,validate=True))==64, 'invalid NuGet contentHash')
++            need(key not in hashes or hashes[key]==h, 'conflicting target contentHash')
++            hashes[key]=h
++            if key=='microsoft.windowsappsdk':
++                need(item['type']=='Direct', 'SDK lock is not direct')
++    need(packages.get('microsoft.windowsappsdk')==sdk, 'SDK lock mismatch')
++    direct = [x for n,x in base[0].items() if n.lower()=='microsoft.windowsappsdk']
++    need(len(direct)==1 and direct[0]['type']=='Direct','missing base SDK')
++    return packages, hashes, {k.lower() for k in base[0]}
++
++def extract(data, member):
++    need(isinstance(member,str) and member and '\\' not in member and
++         all(p not in ('','.','..') for p in member.split('/')), 'archive member path')
++    with zipfile.ZipFile(io.BytesIO(data)) as archive:
++        hits = [x for x in archive.infolist() if x.filename.casefold()==member.casefold()]
++        need(len(hits)==1 and hits[0].filename==member and hits[0].file_size>0, 'archive member mismatch')
++        return archive.read(hits[0])
++
++def approved(raw, pin, project, lock, read_package):
++    need(sha(raw)==pin.lower(), 'untrusted inventory')
++    spec = load(raw)
++    need(set(spec)=={'sdk','rid','files','source','sdkContentHash','sdkPackageSha256','referenceSha256'} and spec['source']==OFFICIAL and spec['rid']=='win-x64','inventory schema')
++    sdk = spec['sdk']
++    packages,hashes,base_ids = locked(project,lock,sdk)
++    need(hashes['microsoft.windowsappsdk'] and hashes['microsoft.windowsappsdk']==spec['sdkContentHash'],'SDK contentHash')
++    rows = spec['files']
++    need(set(rows)==set(LAYOUTS[sdk]), 'unknown inventory layout')
++    need(all(rows[k]['sha256'].lower()==DEVICE[k][1] for k in SPLIT),'device evidence mismatch')
++    sdkBytes=read_package('microsoft.windowsappsdk',sdk,spec['sdkContentHash'])
++    need(sha(sdkBytes)==spec['sdkPackageSha256'].lower(),'SDK package digest')
++    expected = {}
++    archives = {}
++    for name, row in rows.items():
++        need(set(row)=={'id','version','packageSha256','members','sha256','contentHash'}, 'source schema')
++        key, version = row['id'].lower(), row['version']
++        need(re.fullmatch(r'microsoft[.][a-z0-9_.-]+',key) and
++             re.fullmatch(r'[A-Za-z0-9_.+-]+',version) and packages.get(key)==version, 'unlocked source package')
++        filename = key+'.'+version.lower()+'.nupkg'
++        need(key in base_ids, 'source absent from SDK base target')
++        need(hashes.get(key) and hashes[key]==row['contentHash'], 'source contentHash')
++        if filename not in archives:
++            archives[filename] = read_package(key,version,row["contentHash"])
++        data = archives[filename]
++        need(sha(data)==row['packageSha256'].lower(), 'source package digest')
++        members = row['members']
++        need(isinstance(members,list) and len(members) in (1,2) and
++             PurePosixPath(members[-1]).name==name, 'wrong source filename')
++        if len(members)==2:
++            need(members[0].lower().endswith(('.msix','.appx')), 'unexpected nested package')
++        for member in members:
++            data = extract(data,member)
++        need(data and sha(data)==row['sha256'].lower(), 'source PRI digest')
++        need((len(data),sha(data))==DEVICE[name], 'Preview 4 member mismatch')
++        expected[name] = sha(data)
++    need(len(set(expected.values()))==len(expected), 'duplicated source bytes')
++    return expected
++
++def regular(path):
++    attrs = path.lstat()
++    need(not (getattr(attrs,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
++         and not path.is_symlink(), 'linked evidence')
++    if stat.S_ISREG(attrs.st_mode) and path.name.lower().endswith(".pri"):
++        need(attrs.st_nlink==1, 'hard-linked evidence')
++    return attrs
++
++def inventory(root):
++    result = {}
++    def visit(directory):
++        need(stat.S_ISDIR(regular(directory).st_mode), 'invalid directory')
++        for item in directory.iterdir():
++            info = regular(item)
++            if stat.S_ISDIR(info.st_mode):
++                visit(item)
++            elif item.name.rstrip(' .').lower().endswith('.pri'):
++                need(stat.S_ISREG(info.st_mode) and info.st_size>0, 'invalid PRI')
++                result[item.relative_to(root).as_posix()] = sha(item.read_bytes())
++    visit(root)
++    return result
++
++def compare(stage, unpack, expected):
++    need(set(stage)==set(unpack)==set(expected)|{'resources.pri'}, 'unexpected PRI path set')
++    need(stage==unpack, 'published and unpacked PRI mismatch')
++    need(all(stage[k]==v for k,v in expected.items()), 'framework provenance mismatch')
++    need(stage['resources.pri'] not in expected.values(), 'framework substituted as main PRI')
++
++def signed(path):
++    result=subprocess.run(['dotnet','nuget','verify',str(path),'--all'],
++                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
++    need(result.returncode==0,'NuGet signature')
++
++def check(base, publish, payload, evidence):
++    need(len(evidence)==8 and evidence[0]=='--sdk-evidence','missing trusted SDK evidence')
++    _, manifest, pin, feed, cache, unsigned, before, reference = evidence
++    feed, cache = Path(feed),Path(cache)
++    def read_package(key,version,content):
++        filename=key+'.'+version.lower()+'.nupkg'
++        path=feed/filename
++        restored=cache/key/version.lower()
++        need(stat.S_ISREG(regular(path).st_mode),'missing archive')
++        metadata=load((restored/'.nupkg.metadata').read_bytes())
++        need(metadata['contentHash']==content,'restore contentHash')
++        data=path.read_bytes()
++        need(data and sha((restored/filename).read_bytes())==sha(data),'restored archive mismatch')
++        signed(path)
++        return data
++    p, u = publish.resolve(strict=True),payload.resolve(strict=True)
++    need(p!=u and p not in u.parents and u not in p.parents, 'overlapping roots')
++    for item in (Path(manifest),feed,cache,Path(unsigned),Path(reference)):
++        absolute=item.resolve()
++        need(all(root!=absolute and root not in absolute.parents for root in (p,u)),'self supplied evidence')
++    raw=Path(manifest).read_bytes()
++    project=(base/'Samdive.csproj').read_bytes()
++    expected=approved(raw,pin,project,(base/'packages.lock.json').read_bytes(),read_package)
++    stage=inventory(publish)
++    compare(stage,inventory(payload),expected)
++    package=Path(unsigned)
++    need(stat.S_ISREG(regular(package).st_mode) and sha(package.read_bytes())==before.lower(),'unsigned package digest')
++    with zipfile.ZipFile(package) as z:
++        members=[f for f in z.infolist() if f.filename.lower().endswith('.pri')]
++        need(len(members)==len(stage) and {x.filename:sha(z.read(x)) for x in members}==stage,'unsigned PRI set')
++    return sha(project.replace(b'\r\n',b'\n')), before.lower(), reference, load(raw)["referenceSha256"]
+--- /dev/null
++++ b/Tests/pri_layout_tests.py
+@@ -0,0 +1,104 @@
++"""In-memory provenance fixtures only. No production pins or file mutations."""
++from pathlib import Path
++import io
++import base64
++import json
++import zipfile
++
++gate = {}
++# Read through the mutation harness's patched Path.read_text as well.
++exec(compile(Path('Tests/pri_layout.py').read_text(), 'Tests/pri_layout.py', 'exec'),gate)
++sha = gate['sha']
++def refused(op):
++    try:
++        op()
++    except gate['Reject']:
++        return
++    raise AssertionError('invalid PRI evidence accepted')
++
++def bundle(files):
++    target = io.BytesIO()
++    with zipfile.ZipFile(target,'w') as z:
++        for path,data in files.items():
++            z.writestr(path,data)
++    return target.getvalue()
++
++def encode(value):
++    return json.dumps(value).encode()
++
++sdk = '1.8.260317003'
++names = ('Microsoft.UI.Xaml.Controls.pri','Microsoft.UI.pri','Microsoft.WindowsAppRuntime.pri')
++project = f'<Project><PropertyGroup><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup><PackageReference Include="Microsoft.WindowsAppSDK" Version="{sdk}"/></Project>'
++content=base64.b64encode(b'x'*64).decode()
++lock = encode({'dependencies':{'net10.0-windows10.0.26100.0':{
++    'Microsoft.WindowsAppSDK':{'contentHash':content,'type':'Direct','resolved':sdk},
++    'Microsoft.Synthetic':{'contentHash':content,'type':'Transitive','resolved':'1.0.0'}}}})
++files = {k:k.encode() for k in names}
++archive = bundle({'x64/'+k:v for k,v in files.items()})
++def spec(outer, nested=False):
++    return {'sdk':sdk,'source':gate['OFFICIAL'],'sdkContentHash':content,'referenceSha256':None,
++        'sdkPackageSha256':sha(b'sdk'),'rid':'win-x64','files':{k:{
++        'contentHash':content,'id':'Microsoft.Synthetic','version':'1.0.0','packageSha256':sha(outer),
++        'members':(['source.msix'] if nested else [])+['x64/'+k],'sha256':sha(v)
++    } for k,v in files.items()}}
++
++def prove(data, pin=None, src=archive, locked=lock, proj=project):
++    raw = encode(data)
++    def read(key,version,h):
++        if key=='microsoft.windowsappsdk':
++            return b'sdk'
++        filename=key+'.'+version+'.nupkg'
++        assert filename=='microsoft.synthetic.1.0.0.nupkg'
++        return src
++    return gate['approved'](raw,pin or sha(raw),proj,locked,read)
++
++good = spec(archive)
++expected = {k:sha(v) for k,v in files.items()}
++refused(lambda:prove(good))  # pinned synthetic bytes alone cannot authorize a release
++gate['DEVICE']={k:(len(v)+1,sha(v)) for k,v in files.items()}
++refused(lambda:prove(good))
++gate['DEVICE']={k:(len(v),sha(v)) for k,v in files.items()}
++assert prove(good)==expected
++outer = bundle({'source.msix':archive})
++assert prove(spec(outer,True),src=outer)==expected
++refused(lambda:prove(good,pin='0'*64))
++refused(lambda:prove(good,src=archive+b'changed'))
++refused(lambda:prove(good,locked=lock.replace(sdk.encode(),b'0.0')))
++refused(lambda:prove(good,proj=project.replace(sdk,'0.0')))
++refused(lambda:prove(dict(good,rid='win-arm64')))
++refused(lambda:prove(dict(good,sdk='0.0'),locked=lock.replace(sdk.encode(),b'0.0'),proj=project.replace(sdk,'0.0')))
++refused(lambda:gate['load'](b'{"sdk":1,"sdk":2}'))
++for key,value in [('sha256','0'*64),('members',['x64/'+names[1]]),('version','9.9.9')]:
++    bad = spec(archive)
++    bad['files'][names[0]][key] = value
++    refused(lambda:prove(bad))
++empty = bundle({'x64/'+n:b'' for n in names})
++refused(lambda:prove(spec(empty),src=empty))
++legacy = {'Microsoft.UI.Xaml.pri':good['files'][names[0]]}
++refused(lambda:prove(dict(good,files=legacy)))
++refused(lambda:prove(dict(good,files={**good['files'],**legacy})))
++compare = gate['compare']
++valid = dict(expected,**{'resources.pri':sha(b'main')})
++compare(valid,valid.copy(),expected)
++for k in names:
++    missing = valid.copy()
++    missing.pop(k)
++    for alt in [missing, {**missing,'sub/'+k:valid[k]}, {**missing,k.lower():valid[k]},
++                {**valid,k:'0'*64},{**valid,'extra.pri':'0'*64},{**valid,**legacy}]:
++        refused(lambda:compare(alt,valid,expected))
++        refused(lambda:compare(valid,alt,expected))
++        refused(lambda:compare(alt,alt.copy(),expected))
++replaced = {**valid,'resources.pri':valid[names[0]]}
++refused(lambda:compare(replaced,replaced.copy(),expected))
++
++alt_hash=base64.b64encode(b'y'*64).decode()
++refused(lambda:prove(dict(good,sdkContentHash=alt_hash)))
++bad=spec(archive)
++bad['files'][names[0]]['contentHash']=alt_hash
++refused(lambda:prove(bad))
++refused(lambda:prove(dict(good,source='untrusted')))
++conflict=json.loads(lock)
++conflict['dependencies']['net10.0-windows10.0.26100.0/win-x64']={
++    'Microsoft.Synthetic':{'type':'Transitive','resolved':'1.0.0','contentHash':alt_hash}}
++refused(lambda:prove(good,locked=encode(conflict)))
++refused(lambda:gate['check'](None,None,None,()))
+--- a/Tests/startup_resources.py
++++ b/Tests/startup_resources.py
+@@ -51,12 +51,9 @@
+     require(file.is_file() and file.stat().st_size > 0, 'missing or empty output')
+     return hashlib.sha256(file.read_bytes()).digest()
+ 
+-def verify(app, desk, dump, publish, payload):
+-    sources(app,desk)
+-    check_dump(ET.parse(dump).getroot())
+-    for name in ('App.xbf','Desk.xbf','resources.pri','Microsoft.UI.Xaml.dll','Samdive.dll'):
+-        require(digest(publish/name) == digest(payload/name), 'published file mismatch: '+name)
+-    print('Files/App.xbf -> App.xbf, Files/Desk.xbf -> Desk.xbf')
++layout = runpy.run_path(str(Path(__file__).with_name('pri_layout.py')))
++
++def legacy(publish, payload):
+     framework = [p.relative_to(publish) for p in publish.rglob('*') if p.is_file()
+                  and p.name.lower() == 'microsoft.ui.xaml.pri']
+     require(framework, 'no standalone Microsoft.UI.Xaml.pri evidenced; investigate SDK layout')
+@@ -64,11 +61,36 @@
+         require(digest(publish/rel) == digest(payload/rel), 'framework PRI mismatch')
+     print('matching Microsoft.UI.Xaml.pri files:', len(framework), 'root:',any(len(p.parts)==1 for p in framework))
+ 
++def verify(app, desk, dump, publish, payload, evidence=()):
++    require(app=='--inputs','signing requires final Csc inputs')
++    sources(app,desk)
++    check_dump(ET.parse(dump).getroot())
++    for name in ('App.xbf','Desk.xbf','resources.pri','Microsoft.UI.Xaml.dll','Samdive.dll'):
++        require(digest(publish/name) == digest(payload/name), 'published file mismatch: '+name)
++    print('Files/App.xbf -> App.xbf, Files/Desk.xbf -> Desk.xbf')
++    try:
++        if (publish/'Microsoft.UI.Xaml.pri').exists():
++            legacy(publish,payload)
++        binding=layout['check'](Path(__file__).resolve().parents[1]/'App',publish,payload,evidence)
++        mapping=runpy.run_path(str(Path(__file__).with_name('controls_map.py')))
++        mapping['enforce'](binding,dump,payload,layout['load'])
++        require(hashlib.sha256(Path(evidence[5]).read_bytes()).hexdigest()==binding[1],'unsigned package changed')
++    except layout['Reject'] as error:
++        raise ValueError(str(error)) from None
++    except Exception:
++        raise ValueError('unreadable SDK evidence') from None
++    print('verified SDK PRI layout and provenance')
++
+ if __name__ == '__main__':
+-    if len(sys.argv) != 6:
+-        raise SystemExit('usage: startup_resources.py (App.g.cs Desk.g.cs | --inputs final-csc.json) detailed-dump.xml publish-root package-root')
+     try:
+-        verify('--inputs' if sys.argv[1]=='--inputs' else Path(sys.argv[1]),*map(Path,sys.argv[2:]))
++        if len(sys.argv)==3 and sys.argv[1]!='--inputs':
++            sources(Path(sys.argv[1]),Path(sys.argv[2]))
++            raise ValueError('diagnostic pair only')
++        if len(sys.argv)==6 and sys.argv[1]!='--inputs':
++            sources(Path(sys.argv[1]),Path(sys.argv[2]))
++            raise ValueError('diagnostic pair only')
++        require(len(sys.argv)==14 and sys.argv[1]=='--inputs','required signing inputs')
++        verify(sys.argv[1],*map(Path,sys.argv[2:6]),sys.argv[6:])
+     except ValueError as error:
+         print('UNVERIFIED', error if type(error) in (ValueError,entry['Unknown']) else 'invalid input encoding or inventory')
+         sys.exit(2)
+--- a/build.ps1
++++ b/build.ps1
+@@ -1,4 +1,5 @@
+-param([string]$Thumbprint, [string]$OfflineFeed,[Parameter(Mandatory)][version]$PreviousVersion,[switch]$PrepareLocks)
++param([string]$Thumbprint, [string]$OfflineFeed,[Parameter(Mandatory)][version]$PreviousVersion,[switch]$PrepareLocks,
++      [string]$FinalCsc,[string]$PriInventory,[string]$PriInventoryPin,[string]$ControlsReference='NONE')
+ $ErrorActionPreference='Stop'
+ Set-Location $PSScriptRoot
+ $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
+@@ -143,6 +144,7 @@
+ }
+ Assert-SameResources $resources (Get-ResourceDigests $stage) 'before packing'
+ Invoke-Checked MakeAppx.exe @('pack','/d',$stage,'/p',"$run/Samdive.msix")
++$beforeCheck=(Get-FileHash -LiteralPath "$run/Samdive.msix" -Algorithm SHA256).Hash
+ Invoke-Checked MakeAppx.exe @('unpack','/p',"$run/Samdive.msix",'/d',"$run/check")
+ Assert-Payload "$run/check"
+ Assert-SameResources $resources (Get-ResourceDigests "$run/check") 'after unpacking'
+@@ -152,6 +154,12 @@
+ }
+ if ((Get-FileHash "$run/check/SamdiveGate.dll").Hash -ne (Get-FileHash $gate).Hash) { throw 'Packed gate mismatch' }
+ if ($Thumbprint) {
++    if (!$FinalCsc -or !$PriInventory -or $PriInventoryPin -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing trusted signing evidence' }
++    $pythonPath=(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
++    Invoke-Checked MakePri.exe @('dump','/dt','detailed','/if',"$run/check/resources.pri",'/of',"$run/app-detailed.xml")
++    Invoke-Checked MakePri.exe @('dump','/dt','detailed','/if',"$run/check/Microsoft.UI.Xaml.Controls.pri",'/of',"$run/controls-detailed.xml")
++    Invoke-Checked $pythonPath @('-I','-B','Tests/startup_resources.py','--inputs',$FinalCsc,"$run/app-detailed.xml",$stage,"$run/check",'--sdk-evidence',$PriInventory,$PriInventoryPin,$OfflineFeed,$env:NUGET_PACKAGES,"$run/Samdive.msix",$beforeCheck,$ControlsReference)
++    if ((Get-FileHash -LiteralPath "$run/Samdive.msix" -Algorithm SHA256).Hash -ne $beforeCheck) { throw 'Package changed during resource checks' }
+     Invoke-Checked $signTool @('sign','/fd','SHA256','/sha1',$Thumbprint,"$run/Samdive.msix")
+     Invoke-Checked $signTool @('verify','/pa',"$run/Samdive.msix")
+ } else { throw 'Unsigned intermediate only. No deployment.' }

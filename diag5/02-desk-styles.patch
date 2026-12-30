@@ -1,0 +1,26 @@
+--- a/App/Desk.xaml
++++ b/App/Desk.xaml
+@@ -3,7 +3,7 @@
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Spacing="6">
+   <StackPanel Orientation="Horizontal" Spacing="10">
+-   <TextBlock Text="Samdive" Style="{StaticResource TitleTextBlockStyle}"/>
++   <TextBlock Text="Samdive" FontSize="28" FontWeight="SemiBold"/>
+    <ComboBox x:Name="Hot" AutomationProperties.Name="唤起快捷键" SelectedIndex="0"><x:String>Alt + S</x:String><x:String>Alt + J</x:String><x:String>Alt + F8</x:String></ComboBox>
+    <Button Click="ChangeKey">应用快捷键</Button><Button Click="Startup">开机启动设置</Button><Button Click="Fold">收起</Button>
+   </StackPanel>
+@@ -14,12 +14,12 @@
+  <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+  <StackPanel Spacing="12">
+   <Button Click="Example">示例 · 整理评审会议三项待办</Button>
+-  <TextBlock Text="今天，想一起做点什么？" Style="{StaticResource SubtitleTextBlockStyle}"/>
++  <TextBlock Text="今天，想一起做点什么？" FontSize="20" FontWeight="SemiBold"/>
+   <TextBlock Text="当前仅 DeepSeek 可提交文字，画面只在本机预览。" TextWrapping="Wrap"/>
+   <TextBlock x:Name="Feed" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+   <TextBox x:Name="Draft" Header="任务草稿 · 最多 600 字符" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="126" TextChanged="Edited" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"/>
+   <StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="Voice" Click="Talk">本地听写</Button>
+-  <Button x:Name="Send" Click="Submit" Style="{StaticResource AccentButtonStyle}">发送 · Ctrl + Enter</Button></StackPanel>
++  <Button x:Name="Send" Click="Submit">发送 · Ctrl + Enter</Button></StackPanel>
+   <TextBlock x:Name="Note" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+   <TextBlock x:Name="History" TextWrapping="Wrap" AutomationProperties.Name="此前各轮结果" AutomationProperties.LiveSetting="Polite"/>
+   <Button Click="LaunchPilot">打开本机 Pilot 测试窗口</Button>

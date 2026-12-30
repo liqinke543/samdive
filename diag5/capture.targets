@@ -1,0 +1,13 @@
+<Project>
+  <Target Name="D5Snapshot" BeforeTargets="PublishSamdiveResources" Condition="'$(MSBuildProjectName)'=='Samdive'">
+    <PropertyGroup>
+      <_D5Existing>false</_D5Existing>
+      <_D5Existing Condition="Exists('$(PublishDir)resources.pri')">true</_D5Existing>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(D5Root)\snapshot.txt" Lines="$(_D5Existing)" Overwrite="false" />
+    <Copy Condition="'$(_D5Existing)'=='true'" SourceFiles="$(PublishDir)resources.pri" DestinationFiles="$(D5Root)\before.pri" />
+  </Target>
+  <Target Name="D5After" AfterTargets="PublishSamdiveResources" Condition="'$(MSBuildProjectName)'=='Samdive'">
+    <Copy SourceFiles="$(PublishDir)resources.pri" DestinationFiles="$(D5Root)\after.pri" />
+  </Target>
+</Project>

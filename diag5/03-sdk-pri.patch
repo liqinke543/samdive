@@ -1,0 +1,36 @@
+--- a/App/Samdive.csproj
++++ b/App/Samdive.csproj
+@@ -25,7 +25,7 @@
+     <Error Condition="'$(GateHash)'==''" Text="Missing GateHash. The SHA-256 of GateFile must be recorded in Core so the DLL can be verified before it is loaded."/>
+   </Target>
+   <!-- Unpackaged WinUI publish is also our manual MSIX staging directory.
+-       Index only this project's compiled XAML, never the runtime's PRI files. -->
++       Experiment: index both pages plus the application's pre-overwrite SDK index. -->
+   <Target Name="PublishSamdiveResources" AfterTargets="Publish">
+     <PropertyGroup>
+       <_PriWork>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))\pri-$([System.Guid]::NewGuid())</_PriWork>
+@@ -44,7 +44,13 @@
+     <Copy SourceFiles="$(IntermediateOutputPath)%(_AppXbf.Identity)" DestinationFolder="$(PublishDir)"
+           Condition="!Exists('$(PublishDir)%(_AppXbf.Identity)')"/>
+     <Copy SourceFiles="@(_AppXbf->'$(PublishDir)%(Identity)')" DestinationFolder="$(_PriWork)\files"/>
++    <Error Condition="!Exists('$(PublishDir)resources.pri')" Text="No pre-overwrite SDK application index. PRI comparison unavailable."/>
++    <Copy SourceFiles="$(PublishDir)resources.pri" DestinationFiles="$(_PriWork)\files\SdkInput.pri"/>
+     <Exec Command="MakePri.exe createconfig /cf &quot;$(_PriWork)\config.xml&quot; /dq zh-CN"/>
++    <XmlPeek XmlInputPath="$(_PriWork)\config.xml" Query="//*[local-name()='indexer-config' and @type='PRI']/@type">
++      <Output TaskParameter="Result" PropertyName="_PriInputIndexer"/>
++    </XmlPeek>
++    <Error Condition="'$(_PriInputIndexer)'!='PRI'" Text="Expected a PRI input indexer for the SDK application map."/>
+     <Exec Command="MakePri.exe new /pr &quot;$(_PriWork)\files&quot; /cf &quot;$(_PriWork)\config.xml&quot; /in &quot;$(_PriIdentity)&quot; /of &quot;$(_PriWork)\resources.pri&quot;"/>
+     <Copy SourceFiles="$(_PriWork)\resources.pri" DestinationFolder="$(PublishDir)"/>
+     <Exec Command="MakePri.exe dump /if &quot;$(PublishDir)resources.pri&quot; /of &quot;$(_PriWork)\dump.xml&quot;"/>
+@@ -53,5 +59,10 @@
+       <Output TaskParameter="Result" PropertyName="_IndexedXbf"/>
+     </XmlPeek>
+     <Error Condition="'$(_IndexedXbf)'!='$(_PriIdentity)'" Text="Published PRI must index App.xbf and Desk.xbf under $(_PriIdentity)."/>
++    <XmlPeek XmlInputPath="$(_PriWork)\dump.xml"
++             Query="//*[local-name()='ResourceMap' and @name='$(_PriIdentity)' and .//*[local-name()='NamedResource' and @name!='App.xbf' and @name!='Desk.xbf' and @name!='SdkInput.pri'] and not(.//*[local-name()='NamedResource' and @name='SdkInput.pri'])]/@name">
++      <Output TaskParameter="Result" PropertyName="_ExpandedAppMap"/>
++    </XmlPeek>
++    <Error Condition="'$(_ExpandedAppMap)'!='$(_PriIdentity)'" Text="No additional SDK resources demonstrated in the application map."/>
+   </Target>
+ </Project>
