@@ -89,4 +89,20 @@ assert 'using var owned=new FrameLease' in implementation
 assert 'accepted.Task.WaitAsync' not in implementation
 manifest=ET.parse('AppxManifest.xml')
 assert {x.attrib['Name'] for x in manifest.find('{*}Capabilities')}=={'microphone','runFullTrust'}
+
+# CI and the offline packager both consume the App publish directory directly.
+app=Path('App/Samdive.csproj').read_text()
+pri=ET.fromstring(app).find("Target[@Name='PublishSamdiveResources']")
+assert pri is not None and pri.get('AfterTargets')=='Publish'
+assert [i.get('Include') for i in pri.findall('ItemGroup/_AppXbf')]==['App.xbf','Desk.xbf']
+copies=[(i.get('SourceFiles'),i.get('DestinationFolder')) for i in pri.findall('Copy')]
+assert ("@(_AppXbf->'$(PublishDir)%(Identity)')",r'$(_PriWork)\files') in copies
+assert (r'$(_PriWork)\resources.pri','$(PublishDir)') in copies
+commands=[i.get('Command') for i in pri.findall('Exec')]
+assert len(commands)==3 and ' createconfig ' in commands[0]
+assert ' new /pr "$(_PriWork)\\files"' in commands[1] and '/in "$(_PriIdentity)"' in commands[1]
+assert ' dump /if "$(PublishDir)resources.pri"' in commands[2]
+assert any('NamedResource' in i.get('Query','') for i in pri.findall('XmlPeek'))
+assert any('_IndexedXbf' in i.get('Condition','') for i in pri.findall('Error'))
+assert "'resources.pri','App.xbf','Desk.xbf'" in Path('PackageChecks.ps1').read_text()
 print('XML parsed,',len(handlers),'UI handlers found, static boundary checks passed')

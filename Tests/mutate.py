@@ -6,6 +6,11 @@ root with `python3 -B Tests/mutate.py`. This checks source structure only, not C
 import contextlib, io, pathlib, runpy
 real=pathlib.Path.read_text
 cases=[
+ ('App/Samdive.csproj',r'SourceFiles="$(_PriWork)\resources.pri"',r'SourceFiles="$(TargetDir)Microsoft.UI.Xaml.pri"','dependency PRI copied to publish'),
+ ('App/Samdive.csproj','AfterTargets="Publish"','AfterTargets="Build"','resource index missing from publish'),
+ ('App/Samdive.csproj','<_AppXbf Include="Desk.xbf"/>','','desk resource excluded'),
+ ('App/Samdive.csproj','MakePri.exe new /pr','MakePri.exe dump /pr','application PRI not generated'),
+ ('App/Samdive.csproj','$(PublishDir)resources.pri','$(PublishDir)Microsoft.UI.Xaml.pri','dependency PRI accepted'),
  ('App/Desk.xaml.cs','            if(!s.Current(at)) return;\n            s.Dictated(id,text)','            s.Dictated(id,text)','late dictation writes without a stamp check'),
  ('App/Desk.xaml.cs','if(s.Current(at)){s.Checked(id,caps); Render("已核对能力。更换或移除密钥后须重新检查");}','{s.Checked(id,caps); Render("已核对能力。更换或移除密钥后须重新检查");}','late probe note without a stamp check'),
  ('App/Desk.xaml.cs','if(!s.Resolve(at,null,caps).Current) { Render(); return; }','s.Settle(id,Session.Result.Completed);\n            if(id!=s.Epoch) { if(s.Last==id) Render("上轮已完成，不再重试"); return; }','old receipt overwrites the new note (40e9bf57 behaviour)'),

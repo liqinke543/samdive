@@ -14,6 +14,31 @@ $run="build/run-"+[guid]::NewGuid().ToString('N')
 . "$PSScriptRoot/PackageChecks.ps1"
 # Validate every input first. Nothing is compiled, executed or restored before this point.
 Assert-PreviousVersion $PreviousVersion
+# Use the installed Windows SDK only within this CI process and its children.
+$pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+if (!$pf86 -or ![IO.Path]::IsPathFullyQualified($pf86)) { throw 'Cannot locate Program Files (x86).' }
+$kits = Join-Path $pf86 'Windows Kits\10\bin'
+if (!(Test-Path -LiteralPath $kits -PathType Container)) { throw "Windows SDK bin directory missing: $kits" }
+$sdkBin = $null
+$versions = Get-ChildItem -LiteralPath $kits -Directory |
+    Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' -and [version]$_.Name -ge [version]'10.0.26100.0' } |
+    Sort-Object { [version]$_.Name } -Descending
+foreach ($versionDir in $versions) {
+    $bin = Join-Path $versionDir.FullName 'x64'
+    if ((Test-Path -LiteralPath (Join-Path $bin 'MakePri.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $bin 'MakeAppx.exe') -PathType Leaf)) {
+        $sdkBin = $bin
+        break
+    }
+}
+if (!$sdkBin) { throw "Missing x64 MakePri.exe or MakeAppx.exe in Windows SDK 10.0.26100.0 or later under $kits" }
+$env:Path = "$sdkBin;$env:Path"
+foreach ($toolName in 'MakePri.exe','MakeAppx.exe') {
+    $expected = Join-Path $sdkBin $toolName
+    $resolved = (Get-Command -Name $toolName -CommandType Application -ErrorAction Stop).Path
+    if ($resolved -ine $expected) { throw "Expected $expected but found $resolved" }
+    Write-Output "Windows SDK tool: $resolved"
+}
 $stage="$run/package"
 $env:NUGET_PACKAGES="$PSScriptRoot/$run/nuget"
 $env:NUGET_HTTP_CACHE_PATH="$PSScriptRoot/$run/http"

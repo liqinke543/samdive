@@ -24,4 +24,34 @@
     <Error Condition="!Exists('$(GateFile)')" Text="Missing GateFile. Run build.ps1 with the approved offline feed or specify the x64 SamdiveGate.dll."/>
     <Error Condition="'$(GateHash)'==''" Text="Missing GateHash. The SHA-256 of GateFile must be recorded in Core so the DLL can be verified before it is loaded."/>
   </Target>
+  <!-- Unpackaged WinUI publish is also our manual MSIX staging directory.
+       Index only this project's compiled XAML, never the runtime's PRI files. -->
+  <Target Name="PublishSamdiveResources" AfterTargets="Publish">
+    <PropertyGroup>
+      <_PriWork>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))\pri-$([System.Guid]::NewGuid())</_PriWork>
+    </PropertyGroup>
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)\..\AppxManifest.xml"
+             Query="/*[local-name()='Package']/*[local-name()='Identity']/@Name">
+      <Output TaskParameter="Result" PropertyName="_PriIdentity"/>
+    </XmlPeek>
+    <Error Condition="'$(_PriIdentity)'==''" Text="Missing application resource identity."/>
+    <ItemGroup>
+      <_AppXbf Include="App.xbf"/>
+      <_AppXbf Include="Desk.xbf"/>
+    </ItemGroup>
+    <Copy SourceFiles="$(TargetDir)%(_AppXbf.Identity)" DestinationFolder="$(PublishDir)"
+          Condition="!Exists('$(PublishDir)%(_AppXbf.Identity)') and Exists('$(TargetDir)%(_AppXbf.Identity)')"/>
+    <Copy SourceFiles="$(IntermediateOutputPath)%(_AppXbf.Identity)" DestinationFolder="$(PublishDir)"
+          Condition="!Exists('$(PublishDir)%(_AppXbf.Identity)')"/>
+    <Copy SourceFiles="@(_AppXbf->'$(PublishDir)%(Identity)')" DestinationFolder="$(_PriWork)\files"/>
+    <Exec Command="MakePri.exe createconfig /cf &quot;$(_PriWork)\config.xml&quot; /dq zh-CN"/>
+    <Exec Command="MakePri.exe new /pr &quot;$(_PriWork)\files&quot; /cf &quot;$(_PriWork)\config.xml&quot; /in &quot;$(_PriIdentity)&quot; /of &quot;$(_PriWork)\resources.pri&quot;"/>
+    <Copy SourceFiles="$(_PriWork)\resources.pri" DestinationFolder="$(PublishDir)"/>
+    <Exec Command="MakePri.exe dump /if &quot;$(PublishDir)resources.pri&quot; /of &quot;$(_PriWork)\dump.xml&quot;"/>
+    <XmlPeek XmlInputPath="$(_PriWork)\dump.xml"
+             Query="//*[local-name()='ResourceMap'][.//*[local-name()='NamedResource' and @name='App.xbf'] and .//*[local-name()='NamedResource' and @name='Desk.xbf']]/@name">
+      <Output TaskParameter="Result" PropertyName="_IndexedXbf"/>
+    </XmlPeek>
+    <Error Condition="'$(_IndexedXbf)'!='$(_PriIdentity)'" Text="Published PRI must index App.xbf and Desk.xbf under $(_PriIdentity)."/>
+  </Target>
 </Project>

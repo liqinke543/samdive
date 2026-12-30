@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1-fix1']
+    branches: ['dev/windows-v1-fix2']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix1' && github.run_attempt == '1'
+    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-fix2' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
