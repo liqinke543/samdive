@@ -1,0 +1,55 @@
+name: Windows x64 synthetic checks
+'on':
+  push:
+    branches: ['dev/windows-v1']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+      - name: Static and synthetic package checks
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          python -B Tests/audit.py
+          if ($LASTEXITCODE) { throw 'Source audit failed' }
+          # Normalize Windows path separators for the mutation fixture comparisons.
+          python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
+          if ($LASTEXITCODE) { throw 'Mutation checks failed' }
+          & ./Tests/Build.Tests.ps1
+          & ./Tests/Package.Tests.ps1
+      - name: Build and verify unsigned intermediate
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing x64 MSVC' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          & ./ci.ps1
+      - name: Retain only dependency evidence and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-checks-x64
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            App/packages.lock.json
+            Core/packages.lock.json
+            Pilot/packages.lock.json
+            Tests/packages.lock.json
+            build/licenses.csv
+            build/unsigned.sha256

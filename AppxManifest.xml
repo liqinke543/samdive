@@ -1,0 +1,21 @@
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap rescap desktop">
+ <Identity Name="Samdive.Windows.Test" Publisher="CN=Samdive Test" Version="0.1.0.0" ProcessorArchitecture="x64"/>
+ <Properties><DisplayName>Samdive</DisplayName><PublisherDisplayName>Samdive Test</PublisherDisplayName><Logo>Assets\StoreLogo.png</Logo></Properties>
+ <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+ <Resources><Resource Language="zh-CN"/></Resources>
+ <Applications>
+  <Application Id="Samdive" Executable="Samdive.exe" EntryPoint="Windows.FullTrustApplication">
+   <uap:VisualElements DisplayName="Samdive" Description="Samdive 桌面协作" BackgroundColor="#096452" Square150x150Logo="Assets\Square150.png" Square44x44Logo="Assets\Square44.png"/>
+   <Extensions>
+    <desktop:Extension Category="windows.startupTask" Executable="Samdive.exe" EntryPoint="Windows.FullTrustApplication">
+     <desktop:StartupTask TaskId="SamdiveStartup" Enabled="false" DisplayName="Samdive"/>
+    </desktop:Extension>
+   </Extensions>
+  </Application>
+ </Applications>
+ <Capabilities><rescap:Capability Name="runFullTrust"/><DeviceCapability Name="microphone"/></Capabilities>
+</Package>

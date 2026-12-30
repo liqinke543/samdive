@@ -1,0 +1,33 @@
+$ErrorActionPreference='Stop'
+# Synthetic order test for build.ps1. Every external tool is replaced by a recorder in this
+# scope, so nothing is compiled, executed, restored, downloaded or written.
+$calls=[System.Collections.Generic.List[string]]::new()
+function cl { $calls.Add('cl'); $global:LASTEXITCODE=0 }
+function dotnet { $calls.Add("dotnet $($args[0])"); $global:LASTEXITCODE=0 }
+function MakeAppx.exe { $calls.Add('MakeAppx'); $global:LASTEXITCODE=0 }
+function SignTool.exe { $calls.Add('SignTool'); $global:LASTEXITCODE=0 }
+function New-Item { $calls.Add('New-Item') }
+$build=Join-Path (Split-Path $PSScriptRoot) 'build.ps1'
+$saved=@($env:NUGET_PACKAGES,$env:NUGET_HTTP_CACHE_PATH)
+Push-Location
+try {
+    # An invalid feed must stop both modes before any tool starts.
+    foreach ($feed in @('','relative\feed','\\server\share\feed',('Z:\samdive-absent-'+[guid]::NewGuid().ToString('N')))) {
+        foreach ($prepare in @($true,$false)) {
+            $failed=$false
+            try { & $build -OfflineFeed $feed -PreviousVersion 0.1.0.0 -PrepareLocks:$prepare | Out-Null } catch { $failed=$true }
+            if (!$failed -or $calls.Count -ne 0) { throw "Invalid feed reached a tool: '$feed' $($calls -join ',')" }
+        }
+    }
+    # An invalid previous version stops before any tool as well.
+    $failed=$false
+    try { & $build -OfflineFeed $PSScriptRoot -PreviousVersion 1.2.65535.0 -PrepareLocks | Out-Null } catch { $failed=$true }
+    if (!$failed -or $calls.Count -ne 0) { throw 'Invalid version reached a tool' }
+    # Lock preparation restores the three projects and does nothing else.
+    & $build -OfflineFeed $PSScriptRoot -PreviousVersion 0.1.0.0 -PrepareLocks | Out-Null
+    if (($calls -join ',') -ne 'dotnet restore,dotnet restore,dotnet restore') { throw "PrepareLocks ran: $($calls -join ',')" }
+} finally {
+    Pop-Location
+    $env:NUGET_PACKAGES=$saved[0]; $env:NUGET_HTTP_CACHE_PATH=$saved[1]
+}
+Write-Output 'Synthetic build order tests passed'
