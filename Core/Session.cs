@@ -14,6 +14,10 @@ public record Caps(string Model, bool Image, CredentialProof? Version=null,strin
 public record Request(string Text, byte[]? Image) {
     public Dispatch? Delivery {get;internal set;}
     public Func<Task<bool>>? Validate {get;init;}
+    // Set by the transport the moment a definite refusal is received, before any body is read.
+    int refused;
+    public bool Refused=>Volatile.Read(ref refused)==1;
+    internal void Refuse()=>Volatile.Write(ref refused,1);
     public async Task Check(CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
         if(Validate!=null && !await Validate().WaitAsync(ct)) throw new ServiceError(Fault.Capability);
@@ -47,10 +51,13 @@ public sealed class Session {
     public long Conversation {get; private set;}
     public long Epoch {get; private set;}
     // Identity of one asynchronous operation: conversation, request round and draft version.
-    public readonly record struct Stamp(long Conversation,long Epoch,long Draft);
+    // Changes whenever the stored key or the service changes. Work issued under one account
+    // generation is never current, and never gives text back, under another.
+    public long Account {get; private set;}
+    public readonly record struct Stamp(long Conversation,long Epoch,long Draft,long Account);
     public readonly record struct Verdict(bool Current,string Note);
-    public Stamp Mark()=>new(Conversation,Epoch,Revision);
-    public bool Current(Stamp at)=>at.Conversation==Conversation && at.Epoch==Epoch && at.Draft==Revision;
+    public Stamp Mark()=>new(Conversation,Epoch,Revision,Account);
+    public bool Current(Stamp at)=>at.Conversation==Conversation && at.Epoch==Epoch && at.Draft==Revision && at.Account==Account;
     public long Frame {get; private set;}
     public long Window {get; private set;}
     public bool Armed {get; private set;}
@@ -62,12 +69,28 @@ public sealed class Session {
     public string Warning => history.OrderByDescending(x=>x.Key).FirstOrDefault(x=>x.Value.Status==Result.Unknown && x.Value.Service==Target && x.Key!=Last) is var old && old.Key>0 ?
         $"此前 {Target} 第 {old.Key} 轮结果未知，请勿重发" : "";
     public void Confirm(long id)=>Settle(id,Result.Interrupted);
+    // Text of a handed-off round that was withdrawn while its result was unknown, and the
+    // epoch and draft version right after the halt that closed the last round.
+    (long Id,string Text,long Revision,long Conversation,long Account,Service Service)? withdrawn;
+    (long Id,long Epoch,long Revision,long Account)? closed;
     public void Settle(long id,Result result) {
         if(!history.TryGetValue(id,out var row) || row.Status is not (Result.None or Result.Unknown)) return;
         if(result is Result.None or Result.Unknown or Result.Unsent) return;
         history[id]=(row.Service,result);
+        if(withdrawn is {} kept && kept.Id==id) {
+            withdrawn=null;
+            // A late refusal proves the text was not accepted. It returns only into the same
+            // conversation, service and account generation, into a draft nobody touched since,
+            // while no operation is running. Nothing is sent again.
+            if(result==Result.Rejected && kept.Conversation==Conversation && kept.Account==Account && kept.Service==Target &&
+               row.Service==Target && kept.Revision==Revision && draft.Length==0 &&
+               (State is Phase.Ready or Phase.Paused or Phase.Failed)) Draft=kept.Text;
+        }
     }
     public void Invalidate()=>Capabilities=null;
+    // The stored key was saved, replaced or removed: a new account generation. The checked
+    // capability and any text withdrawn under the previous key do not carry over.
+    public void Rekey() { Account++; Capabilities=null; withdrawn=null; closed=null; }
     long stale;
     static string Describe(Result status)=>status switch {
         Result.Unsent=>"未发送",Result.Unknown=>"结果未知，提交可能已收到，请勿重发",Result.Rejected=>"服务已明确拒绝，未被接受",
@@ -83,6 +106,9 @@ public sealed class Session {
     // Settle a round by its own identity first. Only the operation that is still current may
     // change the note, the state or the draft; everything else only refreshes the history.
     public Verdict Resolve(Stamp at,Exception? error,Caps? used=null) {
+        var was=Outcome(at.Epoch);
+        // Quiet: this round was closed by a halt and nothing newer happened since.
+        bool quiet=closed is {} last && last.Id==at.Epoch && last.Epoch==Epoch && last.Revision==Revision && last.Account==Account && at.Account==Account && at.Conversation==Conversation;
         switch(error) {
             case null or LateCompletion: Settle(at.Epoch,Result.Completed); break;
             case Interrupted: Settle(at.Epoch,Result.Interrupted); break;
@@ -92,7 +118,11 @@ public sealed class Session {
         if(error is ServiceError {Code:Fault.Login or Fault.Model} && used!=null && ReferenceEquals(used,Capabilities)) {
             Capabilities=null; stale=at.Epoch;
         }
-        if(!Current(at)) return new(false,"");
+        if(quiet && closed is {} shut) closed=(shut.Id,shut.Epoch,Revision,shut.Account);
+        // A late terminal may correct the warning of its own round, and only while that warning
+        // is still the newest thing on screen.
+        string late=quiet && was==Result.Unknown && Outcome(at.Epoch)!=Result.Unknown ? "上一轮结果已更新。"+Closing(at.Epoch,false) : "";
+        if(!Current(at)) return new(false,late);
         return new(true,error switch {
             null=>"",
             LateCompletion=>"远端已完成，不再重试。",
@@ -154,18 +184,28 @@ public sealed class Session {
         _=old.CancelAsync();
     }
     public void Halt(Phase next) {
-        if(State==Phase.Running) {
+        bool running=State==Phase.Running;
+        long round=Epoch;
+        if(running) {
             if(active?.Image!=null) Array.Clear(active.Image);
+            // A refusal that was already received counts, even while its body is still being read.
+            if(active?.Refused==true) Settle(Epoch,Result.Rejected);
             if(Outcome(Epoch)==Result.None) history[Epoch]=(Target,entered?Result.Unknown:Result.Unsent);
             // Only the text that was handed off is withdrawn. A newer draft version stays.
-            if(entered && Outcome(Epoch)!=Result.Rejected && Revision==sent) Draft="";
+            if(entered && Outcome(Epoch)!=Result.Rejected && Revision==sent) {
+                string text=Draft;
+                Draft="";
+                withdrawn=Outcome(Epoch)==Result.Unknown ? (Epoch,text,Revision,Conversation,Account,Target) : null;
+            }
         }
         Fence(next);
         Reply="";
-        if(next==Phase.Stopped) { Draft=Transcript=""; Conversation++; }
+        if(next==Phase.Stopped) { Draft=Transcript=""; Conversation++; withdrawn=null; }
+        if(running) closed=(round,Epoch,Revision,Account);
     }
     public void Switch(Service target) {
         Halt(Phase.Stopped);
+        Account++; withdrawn=null; closed=null;
         Capabilities=null; stale=0;
         Target=target; Last=-1;
         State=Phase.Ready;
@@ -203,7 +243,7 @@ public sealed class Session {
         Last=Epoch;
         history[Last]=(Target,Result.None);
         if(history.Count>32) history.Remove(history.Keys.Min());
-        entered=false; Consumed=false; Trial=trial && attached; sent=Revision;
+        entered=false; Consumed=false; Trial=trial && attached; sent=Revision; withdrawn=null;
         Reply="";
         return active=new(Draft,attached ? pixels?.ToArray() : null);
     }

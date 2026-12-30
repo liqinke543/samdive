@@ -32,7 +32,8 @@ public static class Freeze {
             Marshal.Release(d);
         }
     }
-    public static async Task<byte[]> One(Target target,CancellationToken token) {
+    // Returns the frame inside its lease. The buffer never travels as a bare array.
+    public static async Task<FrameLease> One(Target target,CancellationToken token) {
         if(!GraphicsCaptureSession.IsSupported() || !Desktop.Valid(target)) throw new InvalidOperationException();
         var iid=new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
         var pointer=GraphicsCaptureItem.As<IItem>().CreateForWindow(target.H,ref iid);
@@ -67,7 +68,6 @@ public static class Freeze {
         using var owned=new FrameLease(bytes);
         reader.ReadBytes(bytes);
         token.ThrowIfCancellationRequested();
-        owned.Transfer();
-        return bytes;
+        return owned.Pass();
     }
 }

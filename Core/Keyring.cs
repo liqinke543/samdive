@@ -10,51 +10,145 @@ public interface IVault {
     string Reveal(Secret entry);
     void Add(Secret entry,string value);
     void Remove(Secret entry);
+    // Private, non-secret pointer to the entry in use. It is a name derived from Owner, never a value.
+    string? Active {get;}
+    void Activate(string? user);
+    // Private record of the entry names this installation created. A name is recorded before
+    // its entry is written and dropped only after the entry is proven gone.
+    IReadOnlyList<string> Enlisted {get;}
+    void Enlist(string user);
+    void Delist(string user);
 }
 // Reference to the one stored key this installation created itself. Entries that share the
 // resource name but not the owner marker are foreign: never read, replaced or deleted.
 // Nothing here writes the value to a file, a setting or a log.
+//
+// An entry is this installation's own only when its name has the exact form (owner tag, dot,
+// 32 lowercase hex digits) and is in the private record. A name that merely looks alike is
+// foreign: never read, never deleted.
+//
+// A save never touches the key in use until the new one exists: it writes a new entry, confirms
+// it, switches the private pointer and only then removes older owned entries. Any failure before
+// the switch leaves the previous key and pointer exactly as they were.
 public sealed class Keyring(IVault vault) {
     public const string Resource="Samdive.DeepSeek";
+    // Ambiguous: owned entries exist but none is confirmed as the one in use. Such entries are
+    // never read. They carry this installation's marker, so they may still be removed.
     public enum State { Unavailable, Missing, Stored, Ambiguous }
+    public enum Saved { Clean, Leftover }
     // Changes on every save or removal, so work prepared against an older key cannot be handed off.
     public long Revision {get;private set;}
     public int Foreign {get;private set;}
+    // A key was typed but neither saved nor discarded. While this is set the stored key is not
+    // read, so nothing can be checked or sent under the previous account by accident.
+    public bool Pending {get;private set;}
+    // The last save switched to the new key but could not remove an older owned entry.
+    public bool Leftover {get;private set;}
+    // A save failed after the switch had started and the pointer could not be proven restored.
+    // Which key is in use is then unknown: nothing is read and nothing more is deleted until
+    // the user removes the stored key or saves again.
+    public bool Doubt {get;private set;}
+    public void Typed()=>Pending=true;
+    public void Discard()=>Pending=false;
+    static bool Hex(string text)=>text.Length==32 && text.All(c=>c is >='0' and <='9' or >='a' and <='f');
+    // Exact name form of an entry created here. Length and prefix alone are not enough.
+    public static bool Slot(string? user,string? owner)=>user!=null && owner!=null && Hex(owner) && user.Length==65 &&
+        user.StartsWith(owner+".",StringComparison.Ordinal) && Hex(user[33..]);
     List<Secret> Mine(string? owner) {
         var all=vault.List();
-        var mine=all.Where(x=>owner!=null && x.Resource==Resource && x.User==owner).ToList();
+        bool known=owner!=null && Hex(owner);
+        var enlisted=known ? vault.Enlisted : Array.Empty<string>();
+        // The entry named by the bare tag is what earlier versions wrote; the tag itself is its record.
+        var mine=all.Where(x=>known && (x.Resource==Resource && x.User==owner || x.Resource==Resource && Slot(x.User,owner) && enlisted.Contains(x.User))).ToList();
         Foreign=all.Count-mine.Count;
         return mine;
     }
+    Secret? Current(List<Secret> mine,string? owner) {
+        string? slot=vault.Active;
+        return owner!=null && slot!=null && Slot(slot,owner) ? mine.FirstOrDefault(x=>x.User==slot) : null;
+    }
     public State Status() {
         try {
-            return Mine(vault.Owner).Count switch {0=>State.Missing,1=>State.Stored,_=>State.Ambiguous};
+            string? owner=vault.Owner;
+            var mine=Mine(owner);
+            return Doubt ? State.Ambiguous : Current(mine,owner)!=null ? State.Stored : mine.Count==0 ? State.Missing : State.Ambiguous;
         } catch { Foreign=0; return State.Unavailable; }
     }
     public static bool WellFormed(string? value)=>value is {Length:>=8 and <=512} && value.All(c=>c>' ' && c<127);
     public string Take() {
-        try {
-            var mine=Mine(vault.Owner);
-            if(mine.Count==1 && vault.Reveal(mine[0]) is string value && WellFormed(value)) return value;
-        } catch { }
+        if(!Pending && !Doubt) {
+            try {
+                string? owner=vault.Owner;
+                if(Current(Mine(owner),owner) is Secret entry && vault.Reveal(entry) is string value && WellFormed(value)) return value;
+            } catch { }
+        }
         throw new ServiceError(Fault.Login);
     }
-    public void Save(string value) {
+    int Sweep(IEnumerable<Secret> entries,out bool complete) {
+        int removed=0; complete=true;
+        foreach(var entry in entries) {
+            try { vault.Remove(entry); removed++; } catch { complete=false; continue; }
+            try { vault.Delist(entry.User); } catch { }
+        }
+        return removed;
+    }
+    public Saved Save(string value) {
         if(!WellFormed(value)) throw new ArgumentException("format");
         Revision++;
+        Secret? fresh=null; string? previous=null; bool switching=false;
+        List<Secret> older;
         try {
             string owner=vault.Owner ?? vault.Claim() ?? throw new ServiceError(Fault.Login);
-            foreach(var old in Mine(owner)) vault.Remove(old);
-            vault.Add(new(Resource,owner),value);
-            if(Mine(owner).Count!=1) throw new ServiceError(Fault.Login);
-        } catch(Exception e) when(e is not ServiceError) { throw new ServiceError(Fault.Login); }
+            if(!Hex(owner)) throw new ServiceError(Fault.Login);
+            older=Mine(owner);
+            previous=vault.Active;
+            var name=owner+"."+Guid.NewGuid().ToString("N");
+            // Recorded first, and the record confirmed, so no entry of ours exists unrecorded.
+            vault.Enlist(name);
+            if(!vault.Enlisted.Contains(name)) throw new ServiceError(Fault.Login);
+            fresh=new(Resource,name);
+            vault.Add(fresh,value);
+            // Confirm the new reference exists exactly once before anything points at it.
+            if(Mine(owner).Count(x=>x==fresh)!=1) throw new ServiceError(Fault.Login);
+            switching=true;
+            vault.Activate(fresh.User);
+            if(vault.Active!=fresh.User) throw new ServiceError(Fault.Login);
+        } catch {
+            // The key that was in use before is never deleted on this path. The entry created
+            // here is withdrawn only when the pointer is read back as not naming it. If the
+            // switch had started and the pointer cannot be proven restored, the new entry may
+            // be the one in use, so it stays and the state is marked as in doubt.
+            bool restored=!switching;
+            if(switching) {
+                try { vault.Activate(previous); } catch { }
+                try { restored=vault.Active==previous; } catch { }
+            }
+            if(!restored) Doubt=true;
+            else if(fresh!=null) {
+                try { vault.Remove(fresh); } catch { }
+                // The record goes only once the entry is proven gone.
+                try { if(!vault.List().Any(x=>x==fresh)) vault.Delist(fresh.User); } catch { }
+            }
+            throw new ServiceError(Fault.Login);
+        }
+        Pending=false; Doubt=false;
+        // The new key is in use. Older owned entries are now leftovers and are never read again.
+        Sweep(older,out bool complete);
+        Leftover=!complete;
+        return complete ? Saved.Clean : Saved.Leftover;
     }
     public int Remove() {
         Revision++;
         try {
             var mine=Mine(vault.Owner);
-            foreach(var entry in mine) vault.Remove(entry);
-            return mine.Count;
+            if(mine.Count==0 && !Doubt) return 0;
+            // Clear the pointer first, and confirm it, so a partly removed set can never be read.
+            vault.Activate(null);
+            if(vault.Active!=null) throw new ServiceError(Fault.Login);
+            int removed=Sweep(mine,out bool complete);
+            if(!complete) throw new ServiceError(Fault.Login);
+            Doubt=false;
+            return removed;
         } catch(Exception e) when(e is not ServiceError) { throw new ServiceError(Fault.Login); }
     }
 }

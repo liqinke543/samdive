@@ -40,8 +40,8 @@
   <TextBlock x:Name="Ability" TextWrapping="Wrap"/>
   <StackPanel x:Name="Vault" Visibility="Collapsed" Spacing="6">
    <TextBlock x:Name="KeyState" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-   <PasswordBox x:Name="Key" Header="DeepSeek 专用密钥 · 仅用于保存到 Windows 凭据库"/>
-   <StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="Save" Click="SaveKey">保存到 Windows 凭据库</Button><Button x:Name="Forget" Click="ForgetKey">移除已保存密钥</Button></StackPanel>
+   <PasswordBox x:Name="Key" Header="DeepSeek 专用密钥 · 仅用于保存到 Windows 凭据库" PasswordChanged="KeyEdited"/>
+   <StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="Save" Click="SaveKey">保存到 Windows 凭据库</Button><Button x:Name="Forget" Click="ForgetKey">移除已保存密钥</Button><Button x:Name="Abandon" Click="DiscardKey">放弃未保存的输入</Button></StackPanel>
   </StackPanel>
   <Button x:Name="Refresh" Click="Enumerate">列出可选应用窗口</Button>
   <ComboBox x:Name="WindowsList" AutomationProperties.Name="单个应用窗口" HorizontalAlignment="Stretch"/>

@@ -99,6 +99,8 @@ handler.Throw=true; await Fails(Fault.Offline,Run); Assert(handler.Requests==9);
 await SecondReview.Run();
 await Regression.Run(args);
 await ThirdReview.Run(args);
+await FourthReview.Run();
+await FifthReview.Run();
 class ByteStream(byte[] bytes):MemoryStream(bytes) {
     public override ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken token=default)
         =>base.ReadAsync(buffer[..Math.Min(buffer.Length,1)],token);

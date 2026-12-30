@@ -97,9 +97,12 @@ public sealed partial class Desk : Window {
         Voice.IsEnabled=s.Editable || mic!=null;
         Refresh.IsEnabled=Capture.IsEnabled=WindowsList.IsEnabled=s.Editable;
         CheckServiceButton.IsEnabled=s.Editable && s.Target!=Service.Compatible;
+        // A typed key that is neither saved nor discarded blocks checking and sending.
+        if(Unsaved) CheckServiceButton.IsEnabled=false;
+        Abandon.IsEnabled=s.Editable && keys.Pending;
         Policy.Visibility=Vault.Visibility=s.Target==Service.DeepSeek?Visibility.Visible:Visibility.Collapsed;
         Key.IsEnabled=Save.IsEnabled=Forget.IsEnabled=s.Editable;
-        KeyState.Text=keyNote;
+        KeyState.Text=keys.Pending?UnsavedNote:keyNote;
         Grant.IsEnabled=s.Editable && s.Window!=0 && s.Capabilities?.Image==true && !s.Armed;
         Scope.Text=s.InFlightImage?"本轮提交中，可能已送达":s.Consumed?"帧已消费并释放":s.Window==0?"未共享":$"{target?.Label} · #{s.Frame} · "+(s.Armed?"将随发送附上":"仅本地");
         Release.IsEnabled=target!=null;
@@ -107,7 +110,21 @@ public sealed partial class Desk : Window {
         Pause.Content=s.State is Phase.Paused or Phase.Failed?"恢复编辑":"暂停";
         UpdateSend();
     }
-    void UpdateSend()=>Send.IsEnabled=s.Editable && s.Capabilities!=null && !string.IsNullOrWhiteSpace(s.Draft) && s.Draft.Length<=600;
+    void UpdateSend()=>Send.IsEnabled=s.Editable && s.Capabilities!=null && !string.IsNullOrWhiteSpace(s.Draft) && s.Draft.Length<=600 && !Unsaved;
+    // The sending identity is the saved key that was checked. A key sitting in the input box is
+    // not that identity, so nothing is checked or sent until it is saved or explicitly discarded.
+    bool Unsaved=>s.Target==Service.DeepSeek && keys.Pending;
+    const string UnsavedNote="有新密钥输入过但尚未保存。检查和发送已停用，不会改用已保存的旧密钥。请重新输入并保存，或点“放弃未保存的输入”。";
+    void KeyEdited(object sender,RoutedEventArgs e) {
+        // Only the length is looked at here. The value is read in TakeKey alone.
+        if(sender is PasswordBox box && box.Password.Length>0 && !keys.Pending) { keys.Typed(); Render(UnsavedNote); }
+    }
+    void DiscardKey(object sender,RoutedEventArgs e) {
+        if(!s.Editable || !keys.Pending) return;
+        Reset(Phase.Ready,"");
+        keys.Discard();
+        Keyed(); Render("已放弃未保存的输入。继续使用此前保存并检查过的密钥");
+    }
     void Example(object sender,RoutedEventArgs e) {
         if(s.Editable && s.Draft.Length==0) Draft.Text="整理评审会议三项待办";
     }
@@ -141,7 +158,12 @@ public sealed partial class Desk : Window {
         else Reset(Phase.Paused,"已撤销全部许可");
     }
     void Leave() {
-        exiting=true; timer.Stop(); Clear(); tray.Dispose(); http.Dispose();
+        exiting=true;
+        // Frames whose continuation will never run are cleared first and whatever else fails,
+        // and a capture that is still in flight can no longer hand a frame to anyone.
+        try { timer.Stop(); Clear(); }
+        finally { FrameLease.Sweep(true); }
+        try { tray.Dispose(); http.Dispose(); } catch { }
         if(registered) UnregisterHotKey(h,1);
         Close();
     }
@@ -201,7 +223,7 @@ public sealed partial class Desk : Window {
         keyNote=(state switch {
             Keyring.State.Stored=>"已保存专用密钥，仅存于 Windows 凭据库",
             Keyring.State.Missing=>"尚未保存专用密钥",
-            Keyring.State.Ambiguous=>"凭据条目不唯一，已拒绝使用，请移除后重新保存",
+            Keyring.State.Ambiguous=>"无法确认哪一个已保存条目在用，已拒绝读取，请移除后重新保存",
             _=>"系统凭据库不可用或无法确认归属，已拒绝使用"
         })+(keys.Foreign>0?$"。另有 {keys.Foreign} 个无法确认归属的同名条目，未读取，也不会删除":"");
         return state;
@@ -210,21 +232,25 @@ public sealed partial class Desk : Window {
         if(!s.Editable || s.Target!=Service.DeepSeek) return;
         var value=TakeKey();
         Reset(Phase.Ready,"");
-        s.Invalidate();
+        // A new account generation, whatever the outcome: nothing issued before may complete
+        // against the key that is stored afterwards.
+        s.Rekey();
         string note;
-        try { keys.Save(value); note="已保存到 Windows 凭据库，请重新检查服务"; }
-        catch(ArgumentException) { note="未保存。密钥应为 8 至 512 个可见 ASCII 字符"; }
-        catch { note="未保存。系统凭据库不可用，或无法确认条目归属"; }
+        try { keys.Save(value);
+            note=keys.Status()==Keyring.State.Stored?"已保存到 Windows 凭据库，请重新检查服务":"已写入，但无法确认当前条目，请移除后重新保存";
+            if(keys.Leftover) note+="。旧条目未能清除，已不再读取"; }
+        catch(ArgumentException) { note="未保存，此前保存的密钥保持不变。密钥应为 8 至 512 个可见 ASCII 字符"; }
+        catch { note=keys.Doubt?"保存结果无法确认，已停止读取本应用的密钥。请点“移除已保存密钥”后重新保存":"未保存，此前保存的密钥保持不变。系统凭据库不可用，或无法确认条目归属"; }
         value="";
         Keyed(); Render(note);
     }
     void ForgetKey(object sender,RoutedEventArgs e) {
         if(!s.Editable || s.Target!=Service.DeepSeek) return;
         Reset(Phase.Ready,"");
-        s.Invalidate();
+        s.Rekey();
         string note;
         try { note=keys.Remove()>0?"已移除本应用保存的密钥，请重新检查服务":"没有本应用保存的密钥"; }
-        catch { note="移除失败，请在 Windows 凭据管理器核对"; }
+        catch { note="移除未完成，已停止读取本应用的条目，请重试或在 Windows 凭据管理器核对"; }
         Keyed(); Render(note);
     }
     IProvider Provider(string key,Request? request=null) {
@@ -243,10 +269,14 @@ public sealed partial class Desk : Window {
     void Finish(Session.Stamp at,Exception? error,Caps? used=null) {
         var verdict=s.Resolve(at,error,used);
         if(verdict.Current && error!=null) Reset(Phase.Failed,verdict.Note);
+        // A late terminal of the round that was just closed may correct its own warning,
+        // provided nothing newer has happened. Otherwise only the history is refreshed.
+        else if(!verdict.Current && verdict.Note.Length>0) Render(verdict.Note);
         else Render();
     }
     async void Probe(object sender,RoutedEventArgs e) {
         if(!s.Editable) return;
+        if(Unsaved) { Render(UnsavedNote); return; }
         Reset(Phase.Ready,""); var id=s.Begin(Phase.Checking); var at=s.Mark(); Render();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(s.Token);
         try {
@@ -263,6 +293,8 @@ public sealed partial class Desk : Window {
         } catch(Exception err){Finish(at,err);}
     }
     async void Submit(object sender,RoutedEventArgs e) {
+        // Covers the button and Ctrl + Enter alike.
+        if(Unsaved) { if(s.Editable) Render(UnsavedNote); return; }
         if(s.Editable && s.Target==Service.DeepSeek && s.Capabilities!=null && Keyed()!=Keyring.State.Stored) {
             Render("请先保存专用密钥并重新检查服务"); return;
         }
@@ -296,7 +328,8 @@ public sealed partial class Desk : Window {
             if(!await Patience.Wait(work,timeout.Token) && s.Current(at)) Finish(at,new TimeoutException(),caps);
             await work;
             // Remote settlement first, independent of any local deadline or display failure.
-            if(!s.Resolve(at,null,caps).Current) { Render(); return; }
+            if(!s.Current(at)) { Finish(at,null,caps); return; }
+            s.Resolve(at,null,caps);
             if(full.Length==0) throw new ServiceError(Fault.Protocol);
             s.Reply=full.ToString();
             s.Complete(id,false,Now);
@@ -331,7 +364,8 @@ public sealed partial class Desk : Window {
         var id=s.Begin(Phase.Capturing); var at=s.Mark(); Render("仅捕获所选窗口");
         try {
             var token=s.Token;
-            using var owned=new FrameLease(await Freeze.One(selected,token));
+            // One owner throughout: the capture hands over its lease, never a bare array.
+            using var owned=await Freeze.One(selected,token);
             var png=owned.Bytes;
             if(!s.Current(at)) return;
             using var stream=new InMemoryRandomAccessStream();
@@ -340,7 +374,9 @@ public sealed partial class Desk : Window {
             var image=new BitmapImage(); await image.SetSourceAsync(stream).AsTask(token);
             if(!s.Current(at)) return;
             if(!Valid(selected)) throw new InvalidOperationException();
-            s.Preview(id,selected.H,png); owned.Transfer(); Picture.Source=image;
+            // The session takes the frame only from a lease that still really holds it.
+            if(!owned.Transfer()) throw new InvalidOperationException();
+            s.Preview(id,selected.H,png); Picture.Source=image;
             Render("仅在本机预览，当前未开放图像外发");
         } catch {if(s.Current(at)) Reset(Phase.Ready,"无法安全捕获，请重新选择或仅发文字");}
     }

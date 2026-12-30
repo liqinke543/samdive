@@ -7,6 +7,7 @@ $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
 $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true'
 function Invoke-Checked {
     param([string]$Tool,[string[]]$Arguments)
+    Assert-UniqueOptions $Arguments
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
 }
@@ -119,6 +120,9 @@ foreach ($project in $projects) {
     }
 }
 Assert-Payload $stage
+# The published resources must be the build's own outputs, and stay the same up to the package.
+$resources=Get-ResourceDigests $stage
+Assert-ResourceCandidates $resources "$PSScriptRoot/$run/artifacts"
 if ((Get-FileHash $gate).Hash -ne (Get-FileHash "$stage/SamdiveGate.dll").Hash) { throw 'DLL hash mismatch' }
 $test=(Get-ChildItem "$run/artifacts/bin/Tests" -Recurse -Filter Tests.dll | Select-Object -First 1).FullName
 # Clean child processes first: nothing has loaded the gate, so each one exercises the real
@@ -152,9 +156,11 @@ foreach($size in @(44,150,50)) {
     $img.Save("$PSScriptRoot/$stage/Assets/$name.png",[System.Drawing.Imaging.ImageFormat]::Png)
     $font.Dispose(); $g.Dispose(); $img.Dispose()
 }
+Assert-SameResources $resources (Get-ResourceDigests $stage) 'before packing'
 Invoke-Checked MakeAppx.exe @('pack','/d',$stage,'/p',"$run/Samdive.msix")
 Invoke-Checked MakeAppx.exe @('unpack','/p',"$run/Samdive.msix",'/d',"$run/check")
 Assert-Payload "$run/check"
+Assert-SameResources $resources (Get-ResourceDigests "$run/check") 'after unpacking'
 [xml]$actual=Get-Content -Raw -Encoding UTF8 "$run/check/AppxManifest.xml"
 foreach ($field in @('Name','Publisher','Version','ProcessorArchitecture')) {
     if ($actual.Package.Identity.$field -cne $manifest.Package.Identity.$field) { throw "Wrong identity $field" }

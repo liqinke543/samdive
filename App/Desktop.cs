@@ -82,7 +82,7 @@ public static class Desktop {
 // in package-private settings; without package identity ownership cannot be confirmed and
 // every credential operation is refused.
 public sealed class Locker : IVault {
-    const string Slot="CredentialOwner";
+    const string Slot="CredentialOwner",Pointer="CredentialSlot",Record="CredentialSlots";
     static IDictionary<string,object>? Settings() {
         try { return Windows.Storage.ApplicationData.Current.LocalSettings.Values; } catch { return null; }
     }
@@ -92,6 +92,31 @@ public sealed class Locker : IVault {
         if(Settings() is not {} store) return null;
         store[Slot]=Guid.NewGuid().ToString("N");
         return Owner;
+    }
+    public string? Active => Settings() is {} store && store.TryGetValue(Pointer,out var value) && value is string {Length:65} user ? user : null;
+    // Only a name derived from the owner tag (tag, dot, 32 hex digits) is ever stored here.
+    public void Activate(string? user) {
+        if(Settings() is not {} store) throw new ServiceError(Fault.Login);
+        if(user==null) { store.Remove(Pointer); return; }
+        if(!Keyring.Slot(user,Owner) || !Enlisted.Contains(user)) throw new ServiceError(Fault.Login);
+        store[Pointer]=user;
+    }
+    // Names only, never values. Anything that is not an exact name under the current tag is dropped on read.
+    public IReadOnlyList<string> Enlisted => Settings() is not {} store ? throw new ServiceError(Fault.Login) :
+        store.TryGetValue(Record,out var value) && value is string text ? text.Split(';').Where(x=>Keyring.Slot(x,Owner)).Distinct().ToList() : new List<string>();
+    void Write(IDictionary<string,object> store,IEnumerable<string> names) {
+        var list=names.ToList();
+        // A settings value is small. More than a few names means removals keep failing; refuse to grow.
+        if(list.Count>16) throw new ServiceError(Fault.Login);
+        if(list.Count==0) store.Remove(Record); else store[Record]=string.Join(';',list);
+    }
+    public void Enlist(string user) {
+        if(Settings() is not {} store || !Keyring.Slot(user,Owner)) throw new ServiceError(Fault.Login);
+        Write(store,Enlisted.Append(user).Distinct());
+    }
+    public void Delist(string user) {
+        if(Settings() is not {} store) throw new ServiceError(Fault.Login);
+        Write(store,Enlisted.Where(x=>x!=user));
     }
     // Names only. RetrieveAll does not fail on an empty locker and never loads a password.
     public IReadOnlyList<Secret> List()=>new PasswordVault().RetrieveAll().Where(c=>c.Resource==Keyring.Resource)

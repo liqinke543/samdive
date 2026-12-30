@@ -24,7 +24,7 @@ public sealed class DeepSeek : IProvider {
         return value;
     }
     const string Root="https://api.deepseek.com/", Model="deepseek-flash";
-    async Task<HttpResponseMessage> Send(string key,string path,HttpContent? body,CancellationToken token,Dispatch? dispatch) {
+    async Task<HttpResponseMessage> Send(string key,string path,HttpContent? body,CancellationToken token,Dispatch? dispatch,Action? refuse=null) {
         using var msg=new HttpRequestMessage(body==null ? HttpMethod.Get : HttpMethod.Post,Root+path){Content=body};
         token.ThrowIfCancellationRequested();
         msg.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
@@ -40,6 +40,10 @@ public sealed class DeepSeek : IProvider {
         }
         using(result) {
             int status=(int)result.StatusCode;
+            bool rejected=status is 400 or 401 or 402 or 403 or 413 or 422 or 429;
+            // Recorded on the request before the body is touched: a pause or a deadline that
+            // lands while the body is slow already sees the refusal and keeps the draft.
+            if(rejected) refuse?.Invoke();
             // The status line already decided the rejection. The body only refines the category,
             // so a slow, broken or cancelled body can never turn a refusal into an unknown result.
             bool context=(status is 400 or 422) && (await Peek(result.Content,token)).Contains("context",StringComparison.OrdinalIgnoreCase);
@@ -47,7 +51,7 @@ public sealed class DeepSeek : IProvider {
                 401=>Fault.Login, 402 or 403=>Fault.Forbidden, 429=>Fault.Rate,
                 413=>Fault.Context, 400 or 422=>context ? Fault.Context : Fault.Protocol,
                 _=>Fault.Offline
-            },rejected:status is 400 or 401 or 402 or 403 or 413 or 422 or 429);
+            },rejected:rejected);
         }
     }
     static async Task<string> Peek(HttpContent content,CancellationToken token) {
@@ -82,7 +86,7 @@ public sealed class DeepSeek : IProvider {
         string key=Take(token);
         if((!synthetic || caps.Version!=null) && caps.Version?.Matches(key)!=true) throw new ServiceError(Fault.Login);
         var payload=new { model=Model, messages=new[]{new{role="user",content=request.Text}}, stream=true };
-        using var response=await Send(key,"chat/completions",new StringContent(JsonSerializer.Serialize(payload),Encoding.UTF8,"application/json"),token,request.Delivery);
+        using var response=await Send(key,"chat/completions",new StringContent(JsonSerializer.Serialize(payload),Encoding.UTF8,"application/json"),token,request.Delivery,request.Refuse);
         using var reader=new StreamReader(await response.Content.ReadAsStreamAsync(token),new UTF8Encoding(false,true));
         bool stop=false, seen=false;
         while(await reader.ReadLineAsync(token) is string line) {

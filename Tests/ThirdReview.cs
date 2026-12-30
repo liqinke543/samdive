@@ -219,12 +219,21 @@ static class ThirdReview {
         public string? Tag;
         public bool Claimable=true,Broken;
         public int Reveals,Removals,ForeignTouches;
+        public string? Pointer;
+        public string? Active=>Broken?throw new IOException():Pointer;
+        public void Activate(string? user)=>Pointer=user;
+        public readonly List<string> Names=new();
+        public IReadOnlyList<string> Enlisted=>Broken?throw new IOException():Names;
+        public void Enlist(string user) { if(!Names.Contains(user)) Names.Add(user); }
+        public void Delist(string user)=>Names.Remove(user);
+        // Strict: an entry is this installation's own only by exact name, the bare tag or a recorded one.
+        bool Other(Secret entry)=>entry.User!=Tag && !Names.Contains(entry.User);
         public string? Owner=>Broken?throw new IOException():Tag;
         public string? Claim()=>Claimable?(Tag??=new string('a',32)):null;
         public IReadOnlyList<Secret> List()=>Broken?throw new IOException():Items.Keys.Where(k=>k.Resource==Keyring.Resource).ToList();
-        public string Reveal(Secret entry) { Reveals++; if(entry.User!=Tag) ForeignTouches++; return Items[entry]; }
-        public void Add(Secret entry,string value) { if(entry.User!=Tag) ForeignTouches++; Items[entry]=value; }
-        public void Remove(Secret entry) { Removals++; if(entry.User!=Tag) ForeignTouches++; Items.Remove(entry); }
+        public string Reveal(Secret entry) { Reveals++; if(Other(entry)) ForeignTouches++; return Items[entry]; }
+        public void Add(Secret entry,string value) { if(Other(entry)) ForeignTouches++; Items[entry]=value; }
+        public void Remove(Secret entry) { Removals++; if(Other(entry)) ForeignTouches++; Items.Remove(entry); }
     }
     sealed class Wire:HttpMessageHandler {
         public int Calls;
