@@ -9,12 +9,80 @@ using System.Windows.Threading;
 namespace Samdive.CrossApp;
 
 static class Program {
+    // Bound every field before serializing the first record.
+    internal static string Packet(Exception error) {
+        static string Field(string? value,bool type) {
+            if (string.IsNullOrEmpty(value) || value.Length>(type ? 44 : 32)) return "Unknown";
+            string pattern=type ? @"\A(?:System\.|Microsoft\.|Samdive\.CrossApp\.)[A-Za-z0-9_.+\x60]+\z"
+                                : @"\A[A-Za-z0-9_.<>\x60]+\z";
+            return System.Text.RegularExpressions.Regex.IsMatch(value,pattern) ? value : "Unknown";
+        }
+        static string Kind(Exception e) {
+            var type=e.GetType();
+            if (type.IsGenericType) type=type.GetGenericTypeDefinition();
+            return Field(type.FullName,true);
+        }
+        static string Site(StackFrame? frame) {
+            var method=frame?.GetMethod();
+            if (method==null) return "Unknown";
+            string owner=method.DeclaringType?.Name ?? "Unknown";
+            string name=method.Name=="MoveNext" && owner.StartsWith('<') && owner.IndexOf('>')>1
+                ? owner[1..owner.IndexOf('>')]+".MoveNext" : owner+"."+method.Name;
+            return Field(name.Replace('|','_'),false);
+        }
+        var stack=new StackTrace(error,false);
+        if (error is ExitOrderFailure) {
+            // Both type fields have a dedicated wire alias. Keep the original
+            // time evidence on stderr even when a compiler emits long names.
+            static string Short(StackFrame? frame) {
+                string value=Site(frame);
+                if (value=="Unknown" || value.Length>16) value=Field(frame?.GetMethod()?.Name,false);
+                return value.Length<=16 ? value : "Unknown";
+            }
+            return $"X8|Order|{error.HResult:X8}|Order|{Short(stack.GetFrame(0))}|{Short(stack.GetFrame(1))}";
+        }
+        return $"X8|{Kind(error)}|{error.HResult:X8}|{Kind(error.GetBaseException())}|{Site(stack.GetFrame(0))}|{Site(stack.GetFrame(1))}";
+    }
+    static void ReportLifecycleFault(Exception error) {
+        try {
+            Console.Error.WriteLine(FixtureFault.PacketFor(error));
+            Console.Error.Flush();
+        } catch (Exception) { /* Keep the original failure. */ }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args is ["--test"]) return Regression.Run();
+        if (args is ["--test-lifecycle"]) {
+            int reported=0;
+            void ReportOnce(Exception error) {
+                if (System.Threading.Interlocked.Exchange(ref reported,1)==0)
+                    ReportLifecycleFault(error);
+            }
+            AppDomain.CurrentDomain.UnhandledException+=(_,eventArgs)=>{
+                if (eventArgs.ExceptionObject is Exception failure) ReportOnce(failure);
+            };
+            try { return Lifecycle.Run().GetAwaiter().GetResult(); }
+            catch (ExitOrderFailure error) {
+                ReportOnce(error);
+                Console.Error.WriteLine(error.Message);
+                return 4;
+            }
+            catch (Exception error) {
+                ReportOnce(error);
+                throw;
+            }
+        }
+        if (args is ["--fixture-peer" or "--fixture-parent",var fixturePipe,var fixtureTime] &&
+            long.TryParse(fixtureTime,out var fixtureEnd))
+        {
+            try { return Lifecycle.Peer(fixturePipe,fixtureEnd,args[0]=="--fixture-parent").GetAwaiter().GetResult(); }
+            catch (Exception failure) { FixtureFault.Publish(fixturePipe,failure); throw; }
+        }
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             return 2;
-        if (args is ["--observe"]) return Task.Run(ObserverHost.Child).GetAwaiter().GetResult();
+        if (args is ["--observe",var pipe,var time] && long.TryParse(time,out var until))
+            return Task.Run(()=>ObserverHost.Child(pipe,until)).GetAwaiter().GetResult();
         if (args is ["--orders"] or ["--draft"]) {
             bool source=args[0]=="--orders";
             var field=new TextBox {
