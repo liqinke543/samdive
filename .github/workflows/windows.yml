@@ -1,19 +1,19 @@
-name: Windows unsigned diag5
+name: Preview 5 evidence and signed test
 'on':
   push:
-    branches: ['dev/windows-v1-launch-diag5']
+    branches: ['dev/windows-v1-preview5-test5']
 permissions:
   contents: read
 jobs:
   evidence:
-    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-launch-diag5' && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.ref == 'refs/heads/dev/windows-v1-preview5-test5' && github.run_attempt == '1'
     name: diag5-${{ matrix.tree }}
     runs-on: windows-2025
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        tree: [control, styles, pri, controls]
+        tree: [control, styles, pri, single04, controls, sdk]
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
       - name: Verify wrappers and run isolated gates
@@ -44,7 +44,7 @@ jobs:
           try {
             if ($env:RUNNER_ARCH -ne 'X64') { throw 'arch' }
             $phase='pins'
-            if ((Get-FileHash diag5/pins.sha256).Hash -ne '68fc80fdd3ad4369401a72fc72b42908d4877739def05b552d5efabeebf756a5') { throw 'manifest' }
+            if ((Get-FileHash diag5/pins.sha256).Hash -ne '2cb902f8794a774aa171d200f3c39ba5c08472d3855f72ec051a22f7bbab9489') { throw 'manifest' }
             foreach ($row in Get-Content diag5/pins.sha256) {
               if (!($row -cmatch '^([a-f0-9]{64})  ([a-zA-Z0-9_.-]+)$')) { throw 'schema' }
               if ((Get-FileHash -LiteralPath "diag5/$($Matches[2])").Hash -ne $Matches[1]) { throw 'pin' }
@@ -64,11 +64,11 @@ jobs:
             python -B diag5/run.py $env:TREE $root *> $null
             $rc=$LASTEXITCODE
           } catch {
-            @{ approval='UNVERIFIED'; phase=$phase; exit=$rc } | ConvertTo-Json | Set-Content "$root/report.json"
+            @{ approval='UNVERIFIED'; phase=$phase; exit=$rc; failures=@($phase); failureDetails=@(@{label=$phase;stage=$phase;type=$_.Exception.GetType().Name;path=$null;reason='setup';exit=$rc}) } | ConvertTo-Json -Depth 5 | Set-Content "$root/report.json"
             throw "diag5 setup failed at $phase"
           }
           if ($rc -ne 0) { throw 'diag5 failed. See report.json failures and exits.' }
-      - name: Upload only sanitized evidence
+      - name: Upload sanitized evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -76,3 +76,109 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           path: ${{ runner.temp }}/d5/report.json
+
+  cloud:
+    name: preview5-cloud
+    needs: evidence
+    # UPLOAD_TEST_PACKAGES. Approved for one signed UNVERIFIED test only.
+    if: "!cancelled() && true && github.ref == 'refs/heads/dev/windows-v1-preview5-test5' && github.event.created == true && github.event.deleted == false && github.run_attempt == '1' && github.event.repository.private == false"
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 80
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+          submodules: false
+          lfs: false
+      - name: Select by matrix results and verified reports
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP d5
+          New-Item -ItemType Directory $root -ErrorAction Stop | Out-Null
+          python -B diag5/select_tree.py $root
+          $rc=$LASTEXITCODE
+          if ($rc -ne 0) { throw 'Untrusted matrix evidence' }
+      - name: Rebuild only selected tree and repeat all checks
+        env:
+          TREE: ${{ steps.decision.outputs.selected }}
+        shell: pwsh
+        timeout-minutes: 65
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP d5
+          if ($env:TREE -notin 'sdk','controls') { throw 'No eligible tree' }
+          $phase='runner'
+          try {
+            if ($env:RUNNER_ARCH -ne 'X64') { throw 'arch' }
+            $phase='pins'
+            if ((Get-FileHash diag5/pins.sha256).Hash -ne '2cb902f8794a774aa171d200f3c39ba5c08472d3855f72ec051a22f7bbab9489') { throw 'manifest' }
+            foreach ($row in Get-Content diag5/pins.sha256) {
+              if (!($row -cmatch '^([a-f0-9]{64})  ([a-zA-Z0-9_.-]+)$')) { throw 'schema' }
+              if ((Get-FileHash -LiteralPath "diag5/$($Matches[2])").Hash -ne $Matches[1]) { throw 'pin' }
+            }
+            $phase='vswhere'
+            $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $rc=$LASTEXITCODE
+            if ($rc -ne 0 -or !$vs) { throw 'MSVC' }
+            $phase='devshell'
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' *> $null
+            $phase='selfcheck'
+            python -B diag5/selfcheck.py *> $null
+            $rc=$LASTEXITCODE
+            if ($rc -ne 0) { throw 'selfcheck' }
+            $phase='driver'
+            python -B diag5/run.py $env:TREE $root *> $null
+            $rc=$LASTEXITCODE
+          } catch {
+            @{ approval='UNVERIFIED'; phase=$phase; exit=$rc; failures=@($phase); failureDetails=@(@{label=$phase;stage=$phase;type=$_.Exception.GetType().Name;path=$null;reason='setup';exit=$rc}) } | ConvertTo-Json -Depth 5 | Set-Content "$root/report.json"
+            throw "diag5 setup failed at $phase"
+          }
+          if ($rc -ne 0) { throw 'diag5 failed. See report.json failures and exits.' }
+      - name: Check inventory and sign a copy on the ephemeral runner
+        if: success()
+        env:
+          TREE: ${{ steps.decision.outputs.selected }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP d5
+          python -B diag5/publication.py $root $env:TREE
+          $rc=$LASTEXITCODE
+          if ($rc -ne 0) { throw 'Ineligible or changed main PRI, or unsafe test inventory' }
+          & ./diag5/cloud.ps1 -Work $root
+      - name: Upload decision and rebuild evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preview5-selection
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/d5/selection.json
+            ${{ runner.temp }}/d5/report.json
+      - name: Upload one signed test only
+        if: success() && (steps.decision.outputs.selected == 'sdk' || steps.decision.outputs.selected == 'controls')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UNVERIFIED-测试包-未经真机验证-${{ steps.decision.outputs.selected }}
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/d5/public/UNVERIFIED.msix
+            ${{ runner.temp }}/d5/public/UNVERIFIED.cer
+            ${{ runner.temp }}/d5/public/README-zh-CN.txt
+            ${{ runner.temp }}/d5/public/SHA256SUMS.txt

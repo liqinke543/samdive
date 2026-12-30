@@ -1,11 +1,33 @@
 <Project>
+  <!-- This import is evaluated after the project items. Keep the native gate out
+       of PRI input and stage the exact compiler output after SDK generation. -->
+  <ItemGroup Condition="'$(D5Variant)'=='sdk' and '$(MSBuildProjectName)'=='Samdive' and '$(GateFile)'!=''">
+    <Content Remove="$(GateFile)" />
+  </ItemGroup>
   <Target Name="D5Snapshot" BeforeTargets="PublishSamdiveResources" Condition="'$(MSBuildProjectName)'=='Samdive'">
+    <WriteLinesToFile Condition="'$(D5Variant)'=='sdk'" File="$(D5Root)\sdk-flags.txt" Lines="$(AppxGeneratePriEnabled)|$(PriIndexName)|$(WindowsPackageType)|$(AppxPackage)|$(ProjectPriIndexName)" Overwrite="false" />
+    <PropertyGroup Condition="'$(D5Variant)'=='sdk'">
+      <_D5Name>$([System.IO.Path]::GetFileName('$(ProjectPriFullPath)'))</_D5Name>
+      <_D5Name Condition="'$(_D5Name)'==''">$(ProjectPriFileName)</_D5Name>
+      <_D5Path Condition="'$(ProjectPriFullPath)'!=''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)','$(ProjectPriFullPath)'))</_D5Path>
+      <_D5Pub>$(PublishDir)$(_D5Name)</_D5Pub>
+      <_D5Published>false</_D5Published>
+      <_D5Published Condition="'$(_D5Name)'!='' and Exists('$(_D5Pub)')">true</_D5Published>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(D5Variant)'=='sdk'" File="$(D5Root)\project-pri.txt" Lines="$(_D5Path)|$(_D5Name)|$(_D5Published)" Overwrite="false" />
+    <Copy Condition="'$(D5Variant)'=='sdk' and '$(_D5Path)'!='' and Exists('$(_D5Path)')" SourceFiles="$(_D5Path)" DestinationFiles="$(D5Root)\sdk-project.pri" />
+    <Copy Condition="'$(_D5Published)'=='true'" SourceFiles="$(_D5Pub)" DestinationFiles="$(D5Root)\sdk-published.pri" />
+    <Move Condition="'$(_D5Published)'=='true' and '$(_D5Name)'=='Samdive.pri'" SourceFiles="$(_D5Pub)" DestinationFiles="$(D5Root)\sdk-alias.pri" />
+    <Copy Condition="'$(D5Variant)'=='sdk' and Exists('$(TargetDir)resources.pri')" SourceFiles="$(TargetDir)resources.pri" DestinationFiles="$(D5Root)\sdk-bin.pri" />
+    <Copy Condition="'$(D5Variant)'=='sdk' and Exists('$(IntermediateOutputPath)resources.pri')" SourceFiles="$(IntermediateOutputPath)resources.pri" DestinationFiles="$(D5Root)\sdk-obj.pri" />
     <PropertyGroup>
       <_D5Existing>false</_D5Existing>
       <_D5Existing Condition="Exists('$(PublishDir)resources.pri')">true</_D5Existing>
     </PropertyGroup>
+    <WriteLinesToFile File="$(D5Root)\final-output.txt" Lines="@(IntermediateAssembly->'%(FullPath)')" Overwrite="false" />
     <WriteLinesToFile File="$(D5Root)\snapshot.txt" Lines="$(_D5Existing)" Overwrite="false" />
     <Copy Condition="'$(_D5Existing)'=='true'" SourceFiles="$(PublishDir)resources.pri" DestinationFiles="$(D5Root)\before.pri" />
+    <Copy Condition="'$(D5Variant)'=='sdk'" SourceFiles="$(GateFile)" DestinationFiles="$(PublishDir)SamdiveGate.dll" />
   </Target>
   <Target Name="D5After" AfterTargets="PublishSamdiveResources" Condition="'$(MSBuildProjectName)'=='Samdive'">
     <Copy SourceFiles="$(PublishDir)resources.pri" DestinationFiles="$(D5Root)\after.pri" />
