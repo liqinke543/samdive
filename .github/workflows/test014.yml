@@ -1,0 +1,169 @@
+name: UNVERIFIED 014 signed device test
+'on':
+  push:
+    branches: ['dev/windows-v1-test-014-1']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'liqinke543/samdive' && github.event.repository.private == false && github.event.deleted == false && github.event.created == true && github.ref == 'refs/heads/dev/windows-v1-test-014-1' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+      - name: Static and synthetic package checks
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64' }
+          $header = @(git cat-file commit HEAD)
+          $commitCode = $LASTEXITCODE
+          if ($commitCode -ne 0) { throw 'Cannot read candidate' }
+          $parents = @($header | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
+          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent 2171c8ddbae3d2fdaf6fd3450f1d6968c503007a') { throw 'Unexpected parent' }
+          $tree = git rev-parse "2171c8ddbae3d2fdaf6fd3450f1d6968c503007a^{tree}"
+          $treeCode = $LASTEXITCODE
+          if ($treeCode -ne 0 -or $tree -cne '347a8cf062182e85e3ac720df01ee42e3403999f') { throw 'Unexpected parent tree' }
+          $tracked = @(git ls-tree -r HEAD)
+          $listCode = $LASTEXITCODE
+          if ($listCode -ne 0 -or $tracked.Count -ne 57) { throw 'Unexpected source count' }
+          $pins = @{
+            'App/App.xaml' = '43db81cc438b1a1fef751753bc03cddbc3a73326'
+            'App/App.xaml.cs' = '115699341192927256ed1293cb20ac9326951074'
+            'App/Desk.xaml' = '42e858b37f711a5d68c21bbb1ce86be20aa3a666'
+            'App/Desk.xaml.cs' = 'f371abefdeb780bbba4ddc4592498553c6ad2de3'
+            'App/Desktop.cs' = 'f0bf6d997bc385d134ce1e7e8810d94bc1a724a6'
+            'App/Freeze.cs' = 'dc842ba2467691c019030fd3f9bd808e73e086c7'
+            'App/Samdive.csproj' = 'ce85a30e8af15d224687ce602749e6d18ddd6562'
+            'AppxManifest.xml' = 'beb7e1f8bbd06502d9362feaa3efb3899c82b168'
+            'Core/Codex.cs' = '2c71260821fe7eb6e4746e823e8d327c8682be4b'
+            'Core/Core.csproj' = 'c221d2065810e800db9268b7eaae747a3d18ba09'
+            'Core/CredentialProof.cs' = 'bb9a81c5e75c626a482363a47a172c1081d86a00'
+            'Core/DeepSeek.cs' = 'b52bda628e8d668940e7293fd302b9e9c0b2337e'
+            'Core/Dispatch.cs' = '60ccfd48aedc488415ca6743c3b56aa394dff3a6'
+            'Core/Gate.cs' = '875b4353c8d313456c0c4ad2cd306fc6d798c6f9'
+            'Core/Isolation.cs' = '68b8de59b240ad7ff377a9e735f241101fc5b51f'
+            'Core/Keyring.cs' = '6f88d1a284b6dc3564036126d824ab14bcf8bec9'
+            'Core/Session.cs' = '13408ce0b70a2d34d975edad99b959a2b2fcc166'
+            'CrossApp/ContainedProcess.cs' = '61e244d4ed4507d8d66e1d14e047515d8c2038e1'
+            'CrossApp/CrossApp.csproj' = 'ff0edb7f668f97242413590a3895bb33f4f1e2e8'
+            'CrossApp/Lifecycle.cs' = 'c177e3c2731d000a02f55aaedfc5b5f36686789b'
+            'CrossApp/ObserverHost.cs' = '66037d288055a4ec36557d37c16a2f272ea57a09'
+            'CrossApp/Planner.cs' = '970ab8c02e35392c7b82c7274a011850c14a57df'
+            'CrossApp/Program.cs' = '851542a98eddf1b334cedd7c34bd365a4ef353c2'
+            'CrossApp/Regression.cs' = '4dc15f414d3ec5a4a9bfefe0a17188a0d0e09df5'
+            'CrossApp/Round.cs' = '9c33be595becf00c2abab119e26214b4575178b7'
+            'CrossApp/WindowsDesk.cs' = '2c5ede4fe0b97217555ffa21af8dfec3d02c3ed4'
+            'CrossApp/audit_cross.py' = 'e3b8cbcc3accc876313b27857476b806d833fcea'
+            'Directory.Build.props' = '9d9d2693010f8f5a8f05ea870fae20eb8d62ad07'
+            'Native/gate.cpp' = '1478a094e30f1eef35afc996d3e85360926c2b40'
+            'Native/test.cpp' = 'e08f33c3ea04d85de67cf2d5a49326de6bd80fca'
+            'NuGet.Config' = 'aa792ecf3309d0f5e69dde81410d81cab6da4c0a'
+            'PackageChecks.ps1' = 'da607327f174fe6cd72ec57eabfd1c6fcec5684b'
+            'Pilot/Pilot.csproj' = '3864b2276d51dfbb8120cb9de1bd90d0c95c5c99'
+            'Pilot/Program.cs' = 'c82b010d5d862af43b212c6a72ce2c47320a4d42'
+            'README.md' = '138acd44722d71c287557d16872adf99635276ed'
+            'Tests/Build.Tests.ps1' = 'da3d8d80259f53ef2f6966c833a6a34c84b89bd9'
+            'Tests/FifthReview.cs' = '4882abfe98c1337673ace19f5fa2287475a51433'
+            'Tests/FourthReview.cs' = 'c025c1b311ba2eb2e4fe7423807823c23801d429'
+            'Tests/Package.Tests.ps1' = 'ada45674e1bcf42d7cb8938d914f7db721ada1b1'
+            'Tests/Program.cs' = '171e6ac347d870181845db0d54d913f8762f08e1'
+            'Tests/Regression.cs' = '37e5b2413d8afdd6389a76933346867cd334a6e8'
+            'Tests/SecondReview.cs' = 'c17f3617b33e85f7e3a8b334f01b4dd64930de89'
+            'Tests/SixthReview.cs' = '7deffeaf8d8f478bb6fcc27e024e231e422bf03d'
+            'Tests/Tests.csproj' = 'c79673de279cb8235de99be047607fae38959e22'
+            'Tests/ThirdReview.cs' = '00db4238846bd90236d8666d116c11e46d155606'
+            'Tests/audit.py' = '0c2ca80ae3c42282e0832b0348627c6c44b63249'
+            'Tests/mutate.py' = 'ccdd9054f0266760024ec25ac2a7514d677b921f'
+            'Tests/restart_model.py' = 'bd0c2ef6a1f955e10504805be666f5dfaea00ade'
+            'build.ps1' = '71ac22296e6984633b170d1aba9ccdc6be1b830a'
+            'ci.ps1' = 'cebd9dbe8d2451ce7f140fd77c4d9b2c3e9edb76'
+            'global.json' = '2a74454d8d9ab7f468387bb4997ba1309bb6ef1a'
+            '.github/workflows/windows.yml' = '5812f225f20801ef332fa4313225eea0987d59c2'
+            'test014/check.py' = '43cce963e20223799db69c58c51b747ea6dcf36b'
+            'test014/cloud.ps1' = '73440490dde48647a07c4d17207efbed8dd0e119'
+            'test014/package.py' = '6ad8e2ba424ae42f0a61dd7a86176b53b7304370'
+            'test014/sign_checks.py' = 'b6949238ac8cece53163e129496178bfba47170f'
+          }
+          git diff --quiet HEAD --
+          $diffCode = $LASTEXITCODE
+          if ($diffCode -ne 0) { throw 'Dirty checkout' }
+          foreach ($path in $pins.Keys) {
+            if ($tracked -cnotcontains ("100644 blob " + $pins[$path] + "`t" + $path)) { throw 'Unreviewed input' }
+          }
+          python -B Tests/audit.py
+          $auditCode = $LASTEXITCODE
+          if ($auditCode -ne 0) { throw 'Source audit failed' }
+          # Normalize Windows path separators for the mutation fixture comparisons.
+          python -B -c "import pathlib,runpy; runpy.run_path('Tests/mutate.py',init_globals={'str':pathlib.PurePath.as_posix})"
+          $mutationCode = $LASTEXITCODE
+          if ($mutationCode -ne 0) { throw 'Mutation checks failed' }
+          python -B Tests/restart_model.py
+          $restartCode = $LASTEXITCODE
+          if ($restartCode -ne 0) { throw 'Restart model failed' }
+          python -B CrossApp/audit_cross.py
+          $crossCode = $LASTEXITCODE
+          if ($crossCode -ne 0) { throw 'CrossApp source audit failed' }
+          & ./Tests/Build.Tests.ps1
+          if (!$?) { throw 'PowerShell script failed' }
+          & ./Tests/Package.Tests.ps1
+          if (!$?) { throw 'PowerShell script failed' }
+      - name: Build and verify unsigned intermediate
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vsCode = $LASTEXITCODE
+          if ($vsCode -ne 0 -or !$vs) { throw 'Missing x64 MSVC' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          $root = Join-Path $env:RUNNER_TEMP test014
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          python -B test014/check.py
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Signing regressions $code" }
+          python -B test014/package.py prepare $root
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Test preparation $code" }
+          & ./ci-test014.ps1
+          if (!$?) { throw 'Unsigned CI failed' }
+          python -B test014/package.py inspect $root
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Unsigned inventory $code" }
+      - name: Sign and verify one device test
+        shell: pwsh
+        run: |
+          & ./test014/cloud.ps1 -Work (Join-Path $env:RUNNER_TEMP test014)
+          if (!$?) { throw 'Cloud verification failed' }
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: test014-evidence
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/test014/selection.json
+            ${{ runner.temp }}/test014/report.json
+      - name: Signed test only
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UNVERIFIED-测试包-未经真机验证-0.1.4.0
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/test014/public/UNVERIFIED.msix
+            ${{ runner.temp }}/test014/public/UNVERIFIED.cer
+            ${{ runner.temp }}/test014/public/README-zh-CN.txt
+            ${{ runner.temp }}/test014/public/SHA256SUMS.txt
