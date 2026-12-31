@@ -81,6 +81,9 @@ static class Program {
             case ["--proxy",var lab]: return Owned.Proxy(lab);
             case ["--fake",var how,var heard]: return Owned.Fake(how,heard);
             case ["--heir",var owner,var other]: return Owned.Inherited(uint.Parse(owner),nint.Parse(other));
+            // The third suite, and the processes of it (Pended.cs).
+            case ["--pending-test"]: return Pended.Run();
+            case ["--pend",..var order]: return Pended.Part(order);
             default: return 8;
         }
     }

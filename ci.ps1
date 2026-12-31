@@ -802,8 +802,8 @@ try {
     $lifecycleOK = $true
 } catch { Write-Output "CrossCheck lifecycle FAILED phase=$script:crossPhase" }
 # The owned cases: a stand-in for the main application at the door of the real supervisor.
-# Before the supervisor cases, because they run only where this user has no ledger yet,
-# and case 29 of those leaves one. It takes any that it finds.
+# They run only where this user has no ledger yet, and leave none. So does case 29 of the
+# supervisor cases, so the order of the two does not matter.
 $ownedOK = $false
 try {
     Assert-LabStopped
@@ -829,14 +829,24 @@ try {
     & "$PSScriptRoot/LinkTests/cage.ps1" -Folder $cage[0].DirectoryName -Runtime $dotnetRoot
     $cageOK = $true
 } catch { Write-Output "Cage cases FAILED" }
+# The record of pending runs, with a stand-in for the supervisor.
+$pendingOK = $false
+try {
+    $cage = @(Get-ChildItem -LiteralPath "$run/artifacts/bin/LinkTests" -File -Recurse -Filter LinkTests.exe)
+    if ($cage.Count -ne 1) { throw 'Expected one LinkTests program' }
+    & "$PSScriptRoot/LinkTests/pending.ps1" -Folder $cage[0].DirectoryName -Runtime $dotnetRoot -Place "$PSScriptRoot/$run/pending"
+    $pendingOK = $true
+} catch { Write-Output "Pending cases FAILED" }
 Write-Output "CrossCheck syntheticOK=$syntheticOK lifecycleOK=$lifecycleOK"
 Write-Output "Supervisor supervisorOK=$supervisorOK"
 Write-Output "Cage cageOK=$cageOK"
 Write-Output "Owned ownedOK=$ownedOK"
+Write-Output "Pending pendingOK=$pendingOK"
 if (!$syntheticOK -or !$lifecycleOK) { throw 'CrossApp suite failure' }
 if (!$supervisorOK) { throw 'Supervisor suite failure' }
 if (!$cageOK) { throw 'Cage suite failure' }
 if (!$ownedOK) { throw 'Owned suite failure' }
+if (!$pendingOK) { throw 'Pending suite failure' }
 & "$PSScriptRoot/Tests/Package.Tests.ps1"
 if (!$?) { throw 'Package checks failed' }
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml

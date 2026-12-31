@@ -6,12 +6,12 @@
 # missing, repeated or out of order, and whatever is late, left over or too much.
 # What passes here says nothing about the real main application. It has no part in it.
 #
-# The real supervisor writes the one ledger of this user. So this runs before
-# supervise.ps1, whose case 29 leaves one behind, and the suite itself refuses to
-# start where a ledger is already, or where nobody can tell (Owned.cs, Book). It
-# removes the one it has made if every case has passed, or says that it stays. Until
-# that case 29 has a ledger of its own, run all of ci.ps1 only on a clean account that
-# is thrown away afterwards.
+# The real supervisor writes the one ledger of this user. So the suite itself refuses
+# to start where a ledger is already, or where nobody can tell (Book.cs). It removes
+# the one it has made if every case has passed, or says that it stays. Case 29 of
+# supervise.ps1 does the same with one of its own, so neither has to come first. What
+# one of them leaves behind a failure makes the other fail as well. Run all of ci.ps1
+# only on a clean account that is thrown away afterwards.
 param([string]$Folder,[string]$Lab,[string]$Runtime,[string]$Place)
 $ErrorActionPreference='Stop'
 $limit=240000
@@ -36,9 +36,9 @@ function Get-Wrong($Result,[int]$Limit,[string[]]$Cases) {
     if ($lines.Count -ne $Cases.Count+3 -or $lines[-3] -cnotmatch $ledger -or $lines[-1] -cne '' -or $lines[-2] -cne "PASS $($Cases.Count) owned cases" -or
         ($passed -join '|') -cne ($Cases -join '|')) { 'not every case passed exactly once' }
 }
-# What the suite says about the ledger. "refused" is never part of a good run.
-$ledger='\ALEDGER (?:removed|kept [a-z-]{1,20}(?: win32=[0-9]{1,10})?) at %LOCALAPPDATA%\\Samdive\\supervisor\.ledger\z'
-$refused='\ALEDGER refused [a-z-]{1,20}(?: win32=[0-9]{1,10})? at %LOCALAPPDATA%\\Samdive\\supervisor\.ledger\z'
+# What the suite says about the ledger, reason by reason. "refused" is never part of a good run.
+$ledger='\ALEDGER (?:removed|kept (?:after-a-failure|unclear|another-file|with-alarm|changed-since|with-other-runs|not-removable)(?: win32=[0-9]{1,10})?) at %LOCALAPPDATA%\\Samdive\\supervisor\.ledger\z'
+$refused='\ALEDGER refused (?:present|unclear)(?: win32=[0-9]{1,10})? at %LOCALAPPDATA%\\Samdive\\supervisor\.ledger\z'
 $wrong=@()
 try {
 Add-Type -TypeDefinition @'
@@ -294,7 +294,8 @@ public static class OwnedRun {
     $bad=New-Good; $bad.ErrorBytes=1; Assert-Refused 'one byte on stderr' $bad 1000 'wrote to stderr'
     foreach ($text in @("${gone}PASS 1 owned cases`r`n","CASE 1 one OK ms=1`r`n$gone","CASE 1 one OK ms=1`r`nCASE 1 one OK ms=1`r`n${gone}PASS 1 owned cases`r`n",
         "CASE 1 one FAIL line=1 ms=1`r`n${gone}PASS 1 owned cases`r`n","CASE 1 one OK ms=1`r`n${gone}PASS 2 owned cases`r`n","CASE 1 one OK ms=1`r`n${gone}PASS 1 owned cases",
-        "CASE 1 one OK ms=1`r`nPASS 1 owned cases`r`n","CASE 1 one OK ms=1`r`n$($gone.Replace('removed','refused present'))PASS 1 owned cases`r`n")) {
+        "CASE 1 one OK ms=1`r`nPASS 1 owned cases`r`n","CASE 1 one OK ms=1`r`n$($gone.Replace('removed','refused present'))PASS 1 owned cases`r`n",
+        "CASE 1 one OK ms=1`r`n$($gone.Replace('removed','kept for-no-reason'))PASS 1 owned cases`r`n")) {
         $bad=New-Good; $bad.Output=$text; Assert-Refused 'an incomplete story' $bad 1000 'not every case passed exactly once'
     }
     $token=[OwnedRun]::Ordinary($sid,$acl)

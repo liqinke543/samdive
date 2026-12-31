@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1', 'dev/ticket-2-d']
+    branches: ['dev/windows-v1', 'dev/ticket-3-c']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/ticket-2-d') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/ticket-3-c') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -29,13 +29,13 @@ jobs:
           $commitCode = $LASTEXITCODE
           if ($commitCode -ne 0) { throw 'Cannot read candidate' }
           $parents = @($header | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
-          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent 5928b73d47b9cb5f07258890d29b3e681eb618e6') { throw 'Unexpected parent' }
-          $tree = git rev-parse "5928b73d47b9cb5f07258890d29b3e681eb618e6^{tree}"
+          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent f42c4a7c3c51b2dbd0e35c15ff8af6dd8c958b2c') { throw 'Unexpected parent' }
+          $tree = git rev-parse "f42c4a7c3c51b2dbd0e35c15ff8af6dd8c958b2c^{tree}"
           $treeCode = $LASTEXITCODE
-          if ($treeCode -ne 0 -or $tree -cne '693cf749f7f92aad7b73e32f7865f477d0a61ed0') { throw 'Unexpected parent tree' }
+          if ($treeCode -ne 0 -or $tree -cne 'e8d1c5a0cb5a6638219f983896c725b792f33f24') { throw 'Unexpected parent tree' }
           $tracked = @(git ls-tree -r HEAD)
           $listCode = $LASTEXITCODE
-          if ($listCode -ne 0 -or $tracked.Count -ne 79) { throw 'Unexpected source count' }
+          if ($listCode -ne 0 -or $tracked.Count -ne 84) { throw 'Unexpected source count' }
           $pins = @{
             'App/App.xaml' = '43db81cc438b1a1fef751753bc03cddbc3a73326'
             'App/App.xaml.cs' = '115699341192927256ed1293cb20ac9326951074'
@@ -56,7 +56,7 @@ jobs:
             'Core/Session.cs' = '13408ce0b70a2d34d975edad99b959a2b2fcc166'
             'CrossApp/Attention.cs' = 'fce98616071f25c07847df7329277b26e4c4bdad'
             'CrossApp/ContainedProcess.cs' = 'c7a05ac9093ea4e1b662492d8ee192b02d882cd1'
-            'CrossApp/CrossApp.csproj' = '7ced6430c70e3fb4302e2ea33b1471fc70561fd9'
+            'CrossApp/CrossApp.csproj' = 'e2c59526989885c22c97e3a56eae69c3079cf6ee'
             'CrossApp/Halt.cs' = 'b5c8f651f4ca92035a16add06b45238d0f153653'
             'CrossApp/KillCases.cs' = 'bb7bb0866d0ed7618147fd6eaa082b480c346625'
             'CrossApp/Lease.cs' = '00d9f188f86ca9c3af10b936622f68c6c5e6e28c'
@@ -72,7 +72,7 @@ jobs:
             'CrossApp/Round.cs' = 'fd1e3f7bc2de934b39b80b82240f21145934a568'
             'CrossApp/Suite.cs' = '870ff025b5863f0357e9b71290e05fc971f16241'
             'CrossApp/Supervisor.cs' = '597beeea645fb40b007984acb389344ba5129fc6'
-            'CrossApp/SupervisorCases.cs' = '8b20c1b25f0b0c33524173cba3846c76a31c2055'
+            'CrossApp/SupervisorCases.cs' = '57a7b8ce3c0e0674d56c596f7cebf82ffb1f16ad'
             'CrossApp/WindowsDesk.cs' = '2c5ede4fe0b97217555ffa21af8dfec3d02c3ed4'
             'CrossApp/audit_cross.py' = 'acf419051a25a6191978aa3ff0f62ee94c670ae6'
             'CrossApp/audit_supervisor.py' = '272755fff32c9c7497afdfb3529c477865bfe4a3'
@@ -83,22 +83,27 @@ jobs:
             'Link/Kernel.cs' = '3efd55dc9b3a1b09c5c0fa424bb7c029ca215f09'
             'Link/Knock.cs' = '115af48d48583718e3ff185fc04ffe9d0659cbb8'
             'Link/Link.csproj' = 'b15da817de33207924c295e3961d18c4db5f1a8b'
+            'Link/Pending.cs' = 'eb71007771bedb294bae2f94f0364bbbf7cb0dc9'
             'Link/State.cs' = '73ce3914dba1dde9ed3810c61609677c9ef54913'
+            'LinkTests/Book.cs' = '67a477b3cd0b9627af3fac545fae5ded7604691b'
             'LinkTests/Cases.cs' = '2a29e65e580616908641266e7957f0a38fb0315d'
             'LinkTests/LinkTests.csproj' = '93b41cc86d8bcac9610cdfe1b561a9efe9b75315'
-            'LinkTests/Owned.cs' = 'e50a776be96507cde5c842fb82f91bbde325fff7'
-            'LinkTests/Program.cs' = 'fa3f9f4122712d2cd25e21947082ecf155a5a119'
-            'LinkTests/audit_cage.py' = '436411b686fe95dcba07953c2634c09d99c6f6b9'
-            'LinkTests/audit_owned.py' = 'faf55c9f9e539078b6b7122992ce5c7daadade13'
+            'LinkTests/Owned.cs' = '3a8ebdd34fbb718785c95b78047cc516770cd704'
+            'LinkTests/Pended.cs' = '30a8f451891ca971b905abf34dbbd8e7bab56be9'
+            'LinkTests/Program.cs' = '23ff9bb6a78606bc6932a704246a118e77f0e870'
+            'LinkTests/audit_cage.py' = '484124f9d40ec79fb188383bb92dc2a109405b5e'
+            'LinkTests/audit_owned.py' = '13e9f9a513087c12a7a4305c80d948beb8755272'
+            'LinkTests/audit_pending.py' = 'b3853a7382bd2e2e3fb46d8521ecff81e285a933'
             'LinkTests/cage.ps1' = '55d15ceb773bb4bcda981182da6592c2f899635c'
-            'LinkTests/owned.ps1' = '8ed21a22989e807c3f6405712e0017ff03cef521'
+            'LinkTests/owned.ps1' = '0d7f43f19960118bfa913aa5783a484ff96b40e4'
+            'LinkTests/pending.ps1' = '29f542fbb6036cfb2ed0f9753e3d7cc77b4b8ff6'
             'Native/gate.cpp' = '1478a094e30f1eef35afc996d3e85360926c2b40'
             'Native/test.cpp' = 'e08f33c3ea04d85de67cf2d5a49326de6bd80fca'
             'NuGet.Config' = 'aa792ecf3309d0f5e69dde81410d81cab6da4c0a'
             'PackageChecks.ps1' = 'da607327f174fe6cd72ec57eabfd1c6fcec5684b'
             'Pilot/Pilot.csproj' = '3864b2276d51dfbb8120cb9de1bd90d0c95c5c99'
             'Pilot/Program.cs' = 'c82b010d5d862af43b212c6a72ce2c47320a4d42'
-            'README.md' = 'ad7ff5b373ef254f76a7c6a6ff3d7b633411a2fe'
+            'README.md' = '89a603ac00e316478e1cef975cd5a4cd68e0294e'
             'Tests/Build.Tests.ps1' = 'da3d8d80259f53ef2f6966c833a6a34c84b89bd9'
             'Tests/FifthReview.cs' = '4882abfe98c1337673ace19f5fa2287475a51433'
             'Tests/FourthReview.cs' = 'c025c1b311ba2eb2e4fe7423807823c23801d429'
@@ -113,7 +118,7 @@ jobs:
             'Tests/mutate.py' = 'ccdd9054f0266760024ec25ac2a7514d677b921f'
             'Tests/restart_model.py' = 'bd0c2ef6a1f955e10504805be666f5dfaea00ade'
             'build.ps1' = '71ac22296e6984633b170d1aba9ccdc6be1b830a'
-            'ci.ps1' = '0472f3493835a0261910133f5f7c2d079d72df16'
+            'ci.ps1' = '0bff93fe2235d23700c4015eb73ee63fc732689e'
             'global.json' = '2a74454d8d9ab7f468387bb4997ba1309bb6ef1a'
           }
           git diff --quiet HEAD --
@@ -144,6 +149,9 @@ jobs:
           python -B LinkTests/audit_owned.py
           $ownedCode = $LASTEXITCODE
           if ($ownedCode -ne 0) { throw 'Owned source audit failed' }
+          python -B LinkTests/audit_pending.py
+          $pendingCode = $LASTEXITCODE
+          if ($pendingCode -ne 0) { throw 'Pending source audit failed' }
           & ./Tests/Build.Tests.ps1
           if (!$?) { throw 'PowerShell script failed' }
           & ./Tests/Package.Tests.ps1

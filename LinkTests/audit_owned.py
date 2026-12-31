@@ -4,11 +4,12 @@ and runs a small model of the latch in Python. It does not compile or execute C#
 or PowerShell, and proves nothing about Windows or the real main application."""
 from pathlib import Path
 from itertools import product
-import re
+import hashlib,re
 root=Path(__file__).resolve().parent.parent
-NAMES=('Link/Knock.cs','Link/Heir.cs','LinkTests/Owned.cs','LinkTests/owned.ps1','ci.ps1','CrossApp/Halt.cs','CrossApp/Round.cs','CrossApp/supervise.ps1','CrossApp/Program.cs','CrossApp/Ledger.cs')
+NAMES=('Link/Knock.cs','Link/Heir.cs','LinkTests/Owned.cs','LinkTests/owned.ps1','ci.ps1','CrossApp/Halt.cs','CrossApp/Round.cs','CrossApp/supervise.ps1','CrossApp/Program.cs','CrossApp/Ledger.cs','LinkTests/Book.cs','CrossApp/CrossApp.csproj','CrossApp/SupervisorCases.cs')
 files={name:(root/name).read_text(encoding='utf8') for name in NAMES}
 COUNT=25
+BOOK='429210c1ef188e2dd0f60e486c53c7a78301245920033fc39e9e67b9048b1a63'
 def body(text,start,stop): return text.split(start,1)[1].split(stop,1)[0]
 def bare(text): return re.sub(r'//.*','',text)
 def ordered(text,*parts):
@@ -61,7 +62,8 @@ def model(knock):
     assert ends=={('look','known'),('look','dropped'),('look','unknown'),('resume','known'),('resume','unknown'),('stop','known'),('stop','unknown')}
 
 def checks(f):
-    raw,heir,cases,runner,driver,halt,rounds,other,main,ledger=(f[name] for name in NAMES)
+    raw,heir,own,runner,driver,halt,rounds,other,main,ledger,shared,project,entry=(f[name] for name in NAMES)
+    cases=shared+own
     knock=bare(raw)
     model(knock)
     # Both sides of the door say the same: the name, the words, the times, the length of a frame.
@@ -147,7 +149,7 @@ def checks(f):
         'send-throws':('BeforeWrite=()=>throw','==Word.Unknown && s.Knock.Unsure','s.Wire.Opens==opens+1 && s.Wire.Writes==writes+1','s.Look()==Word.Paused && s.Count==1 && s.Knock.Unsure','Word.Unsent && s.Wire.Opens==opens','s.Clean();\n            Check(s.Knock.Unsure);'),
         'half-an-answer':('{"head","body"}','Program.Signal(name+"."+part)','Check(up.WaitOne(10000));','Check(sent.WaitOne(5000));\n                Until(()=>Volatile.Read(ref s.Wire.Taken)==part);\n                Check(!asked.IsCompleted);\n                go.Set();','{Word:Word.Unknown,Offer:null} && s.Knock.Unsure && s.Wire.Taken==part','s.Clean();','Check(s.Knock.Unsure && s.Wire.Writes==1);','s.Wire.Opens==1'),
         'late-answer':('--fake late ','Word.Unknown && !s.Cage.Ended.IsCompleted','s.Clean();','(Knock.LimitMs-1,Word.Offered),(Knock.LimitMs,Word.Unknown)'),
-        'answer-of-another-time':('Word.Unsent','Interlocked.Increment(ref ends)==1) over.Set();','gates[0].SetResult();\n            Check(over.WaitOne(5000));','{Word:Word.Unknown,Offer:null} && knock.Unsure && !second.IsCompleted','Word.Paused && knock.Unsure'),
+        'answer-of-another-time':('Word.Unsent','wire.Closed=_=>Interlocked.Increment(ref closes);','Interlocked.Increment(ref ends)==1) over.Set();','gates[0].SetResult();\n            Check(over.WaitOne(5000));','Check(Volatile.Read(ref closes)==1);','Check(Said(second).Word==Word.Paused && knock.Unsure);\n            Check(Volatile.Read(ref closes)==2);','{Word:Word.Unknown,Offer:null} && knock.Unsure && !second.IsCompleted','Word.Paused && knock.Unsure'),
         'stop-goes-first':('{false,true}','==Word.Accepted && clock.ElapsedMilliseconds<2000','done.Set();','(change ? Word.Unknown : Word.Dropped) && s.Knock.Unsure==change','s.Clean();','s.Wire.Writes==2'),
         'stop-does-not-arrive':('{false,true}','clock.ElapsedMilliseconds<1000','Word.Unknown && s.Knock.Unsure && s.Cage.Due==due','Felled:true} && s.Cage.Due==due','>=7900 and <10000 && s.Wire.Opens==1'),
         'limit-behind-the-answer':('{true,false}','(Knock.LimitMs-1,Word.Offered),(Knock.LimitMs,Word.Unknown)','if (closing) wire.Closed=_=>Move(); else wire.Behind=Move;','.Word==word && knock.Unsure==(word==Word.Unknown) && moved==1'),
@@ -168,7 +170,8 @@ def checks(f):
     assert 'return failed==0 ? 0 : 1;' in cases and '$"PASS {all.Length} owned cases"' in cases and 'if (result!="OK") { failed++; result+=Book.Number; }' in cases and '.Message' not in cases+runner and 'Skip' not in cases
     assert not re.search(r'catch *\{ *\}',cases)
     # The ledger of this user. Only where there is none, and asked before any case.
-    book=body(cases,'sealed class Book : IDisposable {','static class Owned {')
+    assert own.count('class Book')==0 and shared.count('class ')==1
+    book=shared.split('sealed class Book : IDisposable {',1)[1]
     ordered(body(book,'internal static string State(string place) {','internal static string? Take()'),'File.GetAttributes(place); return "present";','when (error is FileNotFoundException or DirectoryNotFoundException) { return "absent"; }','catch (Exception) { return "unclear"; }')
     ordered(body(book,'internal static string? Take() {','internal static string? Make('),'if (!Path.IsPathFullyQualified(root)) return "unclear";','Make(Path.Combine(root,"Samdive","supervisor.ledger"),out var made);','if (why==null) Real=made!;','return why;','catch (Exception) { return "unclear"; }')
     # Held from the creation on, by one handle that nobody can remove or replace the file under, and that the one writer
@@ -236,7 +239,10 @@ def checks(f):
                 return State(Place)=="absent" ? "removed" : "kept not-removable";
             } catch (Exception) { return "kept unclear"; }
         }"""),drop
-    # Nothing in there writes to a file, and the one other handle that asks for writing is closed at once.
+    # And the whole class as it was reviewed, without its comments and spaces. The digest judges nothing: when it no longer
+    # fits, read the class against the version before, and write the new digest down by hand.
+    assert hashlib.sha256(flat(bare(book)).encode()).hexdigest()==BOOK
+    # It says nothing for itself, but what it asks for by name can be told: nothing in there writes to a file, and the one other handle that asks for writing is closed at once.
     assert not re.search(r'FileStream|SetLength|SetEndOfFile|WriteFile|RandomAccess\.(?!Read\(|GetLength\()|File\.(?!GetAttributes\()',book) and book.count('0x40000000')==1 and book.count('CreateFileW(')==4 and book.count('ReOpenFile(')==3
     assert cases.count('File.Delete')==1 and 'Remove-Item' not in runner and cases.count('SetFileInformationByHandle(')==2
     # The number of Windows goes to the log and decides nothing.
@@ -274,7 +280,11 @@ def checks(f):
     # The token is made as in supervise.ps1, word for word.
     ordinary=lambda text:body(text,'    public static nint Ordinary(','    static nint Client(')
     assert ordinary(runner)==ordinary(other) and '[SupervisorRun]' not in runner
-    assert "$ledger='\\ALEDGER (?:removed|kept [a-z-]{1,20}(?: win32=[0-9]{1,10})?) at %LOCALAPPDATA%\\\\Samdive\\\\supervisor\\.ledger\\z'" in runner
+    # The reasons there are, one by one, and no other. They are those of the class.
+    kept='after-a-failure|unclear|another-file|with-alarm|changed-since|with-other-runs|not-removable'
+    assert set(re.findall(r'"kept ([a-z-]+)"',book))==set(kept.split('|')) and '"kept "' not in cases
+    assert "$ledger='\\ALEDGER (?:removed|kept (?:"+kept+")(?: win32=[0-9]{1,10})?) at %LOCALAPPDATA%\\\\Samdive\\\\supervisor\\.ledger\\z'" in runner
+    assert "$refused='\\ALEDGER refused (?:present|unclear)(?: win32=[0-9]{1,10})? at %LOCALAPPDATA%\\\\Samdive\\\\supervisor\\.ledger\\z'" in runner and "'kept for-no-reason'" in runner
     for gate in ("    if ($Result.Late -or $Result.Milliseconds -gt $Limit) { '","    if ($Result.Code -ne 0) { '","    if ($Result.Left -ne 0) { '","    if ($Result.Unread) { '",
                  "    if ($Result.OutputCut -or $Result.ErrorCut) { '","    if ($Result.ErrorBytes -ne 0) { '","$lines.Count -ne $Cases.Count+3","$lines[-3] -cnotmatch $ledger","$lines[-1] -cne ''","$lines[-2] -cne \"PASS $($Cases.Count) owned cases\"",
                  "($passed -join '|') -cne ($Cases -join '|')","$wrong+='launcher stopped'","elseif ($line -cne '') { $withheld++ }","if ($withheld -ne 0) { $wrong+='unexpected output' }","$wrong+=@(Get-Wrong $result $limit $cases)",
@@ -283,12 +293,52 @@ def checks(f):
     ordered(runner,'long rest=limit-clock.ElapsedMilliseconds;','result.Left=Active(job);','result.Milliseconds=clock.ElapsedMilliseconds;','result.Late=wait!=0 || result.Milliseconds>limit;','TerminateJobObject(job,91)')
     assert runner.count('CreateProcessAsUserW(')==2 and 'CreateProcessW' not in runner and runner.count("'--owned-test'")==1 and runner.count('Assert-Refused ')==8
     assert runner.rstrip().endswith("if ($wrong.Count -ne 0) { throw 'Owned cases did not pass' }")
-    # In the run: once, before the supervisor cases, one of which leaves a ledger, and a failure ends it.
+    # In the run: once, and a failure ends it.
     assert driver.count('LinkTests/owned.ps1')==1 and driver.count('$ownedOK = $')==2
     ordered(driver,'CrossCheck lifecycle FAILED','$ownedOK = $false','LinkTests/owned.ps1"','$ownedOK = $true','} catch { Write-Output "Owned cases FAILED" }','CrossApp/supervise.ps1"','LinkTests/cage.ps1"','Write-Output "Owned ownedOK=$ownedOK"',"if (!$ownedOK) { throw 'Owned suite failure' }","'pack'")
     assert main.count('if (args is [] or ["--owned"]) {')==1
+    # Case 29 of the supervisor: the same class, a ledger of its own, and everything that was asked before is still asked.
+    assert project.count('<Compile Include="../LinkTests/Book.cs" Link="Book.cs"/>')==1 and project.count('Compile Include')==1
+    assert flat(bare(body(entry,'static async Task ShippedEntry(long end) {','static async Task<Script> Ward(')))==flat("""
+        Check(Book.Take()==null);
+        using var book=Book.Real;
+        await ShippedOver(end,book);
+        Check(book.Note() && book.Drop(0,true)=="removed");
+    }
+    static async Task ShippedOver(long end,Book book) {
+        string home=Ledger.Home(),path=Ledger.Name(home);
+        Check(string.Equals(path,book.Place,StringComparison.OrdinalIgnoreCase) && book.Holds([]));
+        int launched=Launches;
+        using (var other=new Ledger.Disk().Hold(path)) {
+            byte[] before=State(home);
+            Check(await Panel()==8);
+            using var entry=Spawn(true);
+            using var budget=new CancellationTokenSource((int)Math.Clamp(Math.Min(end,now+8000)-now,1L,8000L));
+            try { await entry.WaitForExitAsync(budget.Token); }
+            catch { entry.Kill(true); throw; }
+            Check(entry.ExitCode==8);
+            Check(Launches==launched && Same(State(home),before));
+        }
+        {
+            byte[] before=State(home);
+            using var entry=Spawn(true);
+            using var budget=new CancellationTokenSource((int)Math.Clamp(Math.Min(end,now+8000)-now,1L,8000L));
+            try {
+                Check(GetProcessTimes(entry.SafeHandle,out long born,out _,out _,out _));
+                uint id=checked((uint)entry.Id);
+                string door=Door.Name("Stop",id,born),word=await Ask(door,"look",id);
+                Check(word is "paused" or "blocked");
+                Check(word=="paused" && book.Written());
+                Check(await Ask(door,"stop",id)=="accepted/"+StopMs);
+                await entry.WaitForExitAsync(budget.Token);
+                Check(entry.ExitCode==(word=="paused" ? 0 : 5));
+                OnRecord(before,State(home),word=="blocked");
+                Check(book.Holds(State(home)) && !book.Written());
+            } catch { if (!entry.HasExited) entry.Kill(true); throw; }
+        }
+    }""")
 checks(files)
-K,H,T,R,D,_,_,_,M,L=NAMES
+K,H,T,R,D,_,_,_,M,L,B,P,E=NAMES
 MUTATIONS=[
     (K,'if (server!=id || ','if ('),(K,'if (wire.Alive(supervisor)) found=Read','found=Read'),(K,' || clock()>=slip.Until) return null;',') return null;'),(K,'                token.ThrowIfCancellationRequested();\n',''),
     (K,'                if (wire.Alive(supervisor)) found=Read(slip,answer);\n            }\n            return found;','                if (wire.Alive(supervisor)) return Read(slip,answer);\n            }\n            return found;'),(K,'} catch { return null; }','} catch { return found; }'),
@@ -308,34 +358,38 @@ MUTATIONS=[
     (T,' && s.Wire.Writes==writes+1',''),(T,'(Knock.LimitMs,Word.Unknown)','(Knock.LimitMs+1,Word.Unknown)'),(T,'Of("12","answer-of-another-time"','Of("12","stop-goes-first"'),(T,'            s.Clean();\n            Check(s.Knock.Unsure);','            s.Clean();'),
     (R,"        if ($admin) { throw 'Owned cases would run as administrator' }\n",''),(R,"    if ($Result.Left -ne 0) { 'left processes behind' }\n",''),(R,"    if ($named -ne 0) { $wrong+='left processes by name' }\n",''),(R,'-ne 25 -or','-lt 1 -or'),(R,'$limit=240000','$limit=900000'),
     (R,"elseif ($line -cne '') { $withheld++ }",''),(R,"if ($wrong.Count -ne 0) { throw 'Owned cases did not pass' }",''),
-    (T,'if (found!="absent") return found;',''),(T,'or DirectoryNotFoundException) { return "absent"; }','or IOException) { return "absent"; }'),(T,'CreateFileW(place,0x80000000,3,0,1,0x80,0)','CreateFileW(place,0x80000000,3,0,4,0x80,0)'),(T,'CreateFileW(place,0x80000000,3,0,1,0x80,0)','CreateFileW(place,0x80000000,7,0,1,0x80,0)'),(T,'            return 9;\n',''),
+    (B,'if (found!="absent") return found;',''),(B,'or DirectoryNotFoundException) { return "absent"; }','or IOException) { return "absent"; }'),(B,'CreateFileW(place,0x80000000,3,0,1,0x80,0)','CreateFileW(place,0x80000000,3,0,4,0x80,0)'),(B,'CreateFileW(place,0x80000000,3,0,1,0x80,0)','CreateFileW(place,0x80000000,7,0,1,0x80,0)'),(T,'            return 9;\n',''),
     (T,'First(line)==Word.Paused && ','First(line)!=Word.Unknown && '),(T,' && clear.Mark==Book.Mark(opened!)',''),(T,'            Check(book.Holds(opened));\n            using var t','            using var t'),(T,'Check(book.Written() && book.Holds(opened) && clear','Check(clear'),(T,'Check(book.Written() && s.Count==2 && Book.Opened(before,opened));','Check(Book.Opened(before,opened));'),
     (T,'            Check(book.Holds(opened));\n            using var t','            opened=book.Read();\n            Check(Book.Opened(before,opened));\n            using var t'),(T,'Check(book.Written() && Book.Quiet(before));',''),
     # The ledger: what is settled, how much is read, what is the same file, and what is removed.
-    (T,'before.Length+" "+Convert','"0"+before.Length+" "+Convert'),(T,'last.SequenceEqual(Seal(before,"stopped"))','last.StartsWith("seal stopped "u8)'),(T,'last.SequenceEqual(Seal(before,"stopped"))','true'),(T,"if (all[^1]!=(byte)'\\n') return false;",''),(T,'last.SequenceEqual(Seal(before,"cleared"))','last.SequenceEqual(Seal(before,"cleared")) || last.SequenceEqual(Seal(before,"halted"))'),
-    (T,'            if (size>Most-Room) return null;\n'.replace('            ','        ',1),''),(T,'if (size>Most-Room) return null;','if (size>Most) return null;'),(T,'new byte[1].AsSpan(),size)==0 ? all : null','new byte[1].AsSpan(),size)==0 ? all : all'),(T,'all.Length<=Most-Room && Settled(all)','Settled(all)'),(T,'Most=4*1024*1024, Room=1024','Most=64*1024*1024, Room=1024'),
-    (T,'all!=null && Leads() && Read()','all!=null && Read()'),(T,'now.AsSpan().SequenceEqual(all);','now.Length==all.Length;'),(T,'return !seen.IsInvalid && Identity(seen)==mine;','return !seen.IsInvalid;'),(T,' && error==32',''),
-    (T,'if (!clean) return "kept after-a-failure";',''),(T,'Drop(Book.Begun,failed==0)','Drop(Book.Begun,true)'),(T,'if (!Leads()) return "kept another-file";',''),(T,'if (all==null || !Quiet(all)) return "kept with-alarm";','if (all==null) return "kept with-alarm";'),(T,'if (!all.AsSpan().SequenceEqual(known)) return "kept changed-since";',''),
-    (T,'using (var last=ReOpenFile(bridge,0x80010000,1,0))','using (var last=CreateFileW(Place,0x80010000,1,0,3,0x00200000,0))'),(T,'ReOpenFile(bridge,0x80010000,1,0)','ReOpenFile(bridge,0x80010000,7,0)'),(T,'Check(Book.Real.Still()); body();','body();'),(T,'if (!noted && result=="OK") result="FAIL type=Ledger hr=00000000";\n','\n'),
+    (B,'before.Length+" "+Convert','"0"+before.Length+" "+Convert'),(B,'last.SequenceEqual(Seal(before,"stopped"))','last.StartsWith("seal stopped "u8)'),(B,'last.SequenceEqual(Seal(before,"stopped"))','true'),(B,"if (all[^1]!=(byte)'\\n') return false;",''),(B,'last.SequenceEqual(Seal(before,"cleared"))','last.SequenceEqual(Seal(before,"cleared")) || last.SequenceEqual(Seal(before,"halted"))'),
+    (B,'            if (size>Most-Room) return null;\n'.replace('            ','        ',1),''),(B,'if (size>Most-Room) return null;','if (size>Most) return null;'),(B,'new byte[1].AsSpan(),size)==0 ? all : null','new byte[1].AsSpan(),size)==0 ? all : all'),(B,'all.Length<=Most-Room && Settled(all)','Settled(all)'),(B,'Most=4*1024*1024, Room=1024','Most=64*1024*1024, Room=1024'),
+    (B,'all!=null && Leads() && Read()','all!=null && Read()'),(B,'now.AsSpan().SequenceEqual(all);','now.Length==all.Length;'),(B,'return !seen.IsInvalid && Identity(seen)==mine;','return !seen.IsInvalid;'),(B,' && error==32',''),
+    (B,'if (!clean) return "kept after-a-failure";',''),(T,'Drop(Book.Begun,failed==0)','Drop(Book.Begun,true)'),(B,'if (!Leads()) return "kept another-file";',''),(B,'if (all==null || !Quiet(all)) return "kept with-alarm";','if (all==null) return "kept with-alarm";'),(B,'if (!all.AsSpan().SequenceEqual(known)) return "kept changed-since";',''),
+    (B,'using (var last=ReOpenFile(bridge,0x80010000,1,0))','using (var last=CreateFileW(Place,0x80010000,1,0,3,0x00200000,0))'),(B,'ReOpenFile(bridge,0x80010000,1,0)','ReOpenFile(bridge,0x80010000,7,0)'),(T,'Check(Book.Real.Still()); body();','body();'),(T,'if (!noted && result=="OK") result="FAIL type=Ledger hr=00000000";\n','\n'),
     (T,'            Put(place,other);\n',''),(T,'            book.Place=copy;\n',''),(T,'string place=Apart();\n            Check(Book.Make(place,out var made)==null && ','string place=Book.Real.Place;\n            Check(Book.Make(place,out var made)==null && '),(T,'good.Replace(length," 0"+open.Length+" "),',''),(T,'foreach (int more in new[]{0,1})','foreach (int more in new[]{0})'),
     # A refusal that touches the file, and a case that would not see it.
-    (T,'if (!Leads()) return "kept another-file";','if (!Leads()) { using (new FileStream(Place,FileMode.Truncate)) { } return "kept another-file"; }'),
-    (T,'if (!Leads()) return "kept another-file";','if (!Leads()) { Cut(Place); return "kept another-file"; }'),
-    (T,'return "kept with-alarm";','{ File.WriteAllBytes(Place,[]); return "kept with-alarm"; }'),
-    (T,'.Count!=begun) return "kept with-other-runs";','.Count!=begun) { Cut(Place); return "kept with-other-runs"; }'),
-    (T,'return "kept changed-since";','{ Cut(Place); return "kept changed-since"; }'),
-    (T,'if (!clean) return "kept after-a-failure";','if (!clean) { Cut(Place); return "kept after-a-failure"; }'),
-    (T,'catch (Exception) { return "kept unclear"; }','catch (Exception) { Cut(Place); return "kept unclear"; }'),
-    (T,'                bridge.Dispose();\n','                bridge.Dispose(); Cut(Place);\n'),
+    (B,'if (!Leads()) return "kept another-file";','if (!Leads()) { using (new FileStream(Place,FileMode.Truncate)) { } return "kept another-file"; }'),
+    (B,'if (!Leads()) return "kept another-file";','if (!Leads()) { Cut(Place); return "kept another-file"; }'),
+    (B,'return "kept with-alarm";','{ File.WriteAllBytes(Place,[]); return "kept with-alarm"; }'),
+    (B,'.Count!=begun) return "kept with-other-runs";','.Count!=begun) { Cut(Place); return "kept with-other-runs"; }'),
+    (B,'return "kept changed-since";','{ Cut(Place); return "kept changed-since"; }'),
+    (B,'if (!clean) return "kept after-a-failure";','if (!clean) { Cut(Place); return "kept after-a-failure"; }'),
+    (B,'catch (Exception) { return "kept unclear"; }','catch (Exception) { Cut(Place); return "kept unclear"; }'),
+    (B,'                bridge.Dispose();\n','                bridge.Dispose(); Cut(Place);\n'),
     (T,'            Check(Intact(place,opened) && Intact(copy,opened));\n',''),(T,'Intact(place,opened) && Intact(copy,opened)','Intact(place,opened)'),(T,'Intact(place,opened) && Intact(copy,opened)','Intact(copy,opened)'),
     (T,'        Check(said=="removed" ? !File.Exists(place) : Intact(place,later ?? all));\n',''),(T,'!File.Exists(place) : Intact(place,later ?? all)','!File.Exists(place) : File.Exists(place)'),(T,'later ?? all));','all));'),
     (T,'File.Exists(place) && File.ReadAllBytes(place).AsSpan().SequenceEqual(all);','File.Exists(place);'),(T,'said=="removed" ? !File','said!="kept with-other-runs" ? !File'),
-    (T,'Dropped(fine,0)=="kept with-other-runs" && ',''),(T,' && Dropped(fine,2)=="kept with-other-runs"',''),(T,'{ file.Dispose(); throw; }','{ throw; }'),(T,'if (second.IsInvalid && error!=32) Odd=error;','if (second.IsInvalid && error!=32) { Odd=error; return true; }'),
+    (T,'Dropped(fine,0)=="kept with-other-runs" && ',''),(T,' && Dropped(fine,2)=="kept with-other-runs"',''),(B,'{ file.Dispose(); throw; }','{ throw; }'),(B,'if (second.IsInvalid && error!=32) Odd=error;','if (second.IsInvalid && error!=32) { Odd=error; return true; }'),
     (L,'last.SequenceEqual(Seal(before,"unstarted"))','last.SequenceEqual(Seal(before,"paused"))'),(L,'Room=1024','Room=4096'),
     (T,'("dead-before",Word.Unknown),',''),(T,'("badly-closed",Word.Unknown),',''),(T,'("late",Word.Unknown),',''),(T,'verb=="stop" ? Word.Accepted : Word.Unknown','verb=="look" ? Word.Unknown : Word.Accepted'),(T,'Until(()=>s.Cage.Ended.IsCompleted); dead=true;','s.End(); dead=true;'),
     (T,'                Check(!asked.IsCompleted);\n                go.Set();','                go.Set();'),(T,'                Until(()=>Volatile.Read(ref s.Wire.Taken)==part);\n',''),(T,'Check(over.WaitOne(5000));','Thread.Sleep(100);'),(T,'{-1,2,int.MinValue,int.MaxValue}','{2}'),
     (T,'                Check(latched==change && knock.Unsure==change);\n',''),(T,'if (closing) wire.Closed=_=>Move(); else wire.Behind=Move;','wire.Behind=Move;'),(T,' && dead && held.Unsure',''),
-    (R,' -or $lines[-3] -cnotmatch $ledger',''),(R,'(?:removed|kept [a-z-]{1,20}(?:','(?:removed|(?:kept|refused) [a-z-]{1,20}(?:'),(R,'adjust=0x80,luaToken=4','adjust=0x80,luaToken=0'),
+    (T,'            Check(Volatile.Read(ref closes)==1);'.replace(';','; // and its line is closed, that one alone'),''),(T,'            Check(Volatile.Read(ref closes)==2);\n',''),(T,'            wire.Closed=_=>Interlocked.Increment(ref closes);\n',''),
+    (B,'byte[] known=[]; ','byte[] known=[]; internal void Cut() => held.Dispose(); '),(B,'if (seen.IsInvalid) Tell();','Tell();'),(B,'facts[2]:X8','facts[3]:X8'),
+    (R,'|not-removable)(?:','|not-removable|[a-z-]{1,20})(?:'),(R,'(?:present|unclear)(?:','[a-z-]{1,20}(?:'),(R,'with-alarm|',''),
+    (E,'        Check(Book.Take()==null);\n',''),(E,'book.Drop(0,true)=="removed"','book.Drop(0,true)!=""'),(E,'book.Note() && ',''),(E,'word=="paused" && book.Written()','word=="paused"'),(E,'            Check(Launches==launched && Same(State(home),before));\n','            Check(Launches==launched);\n'),(E,'            Check(entry.ExitCode==8);\n',''),(P,'Link="Book.cs"/>','Link="Book.cs"/><Compile Include="../LinkTests/Owned.cs"/>'),
+    (R,' -or $lines[-3] -cnotmatch $ledger',''),(R,'(?:removed|kept (?:after','(?:removed|(?:kept|refused) (?:present|after'),(R,'adjust=0x80,luaToken=4','adjust=0x80,luaToken=0'),
     (D,"if (!$ownedOK) { throw 'Owned suite failure' }\n",''),(D,'$ownedOK = $false','$ownedOK = $true'),(M,'["--owned"]','["--owned",..]'),
 ]
 missed=[]

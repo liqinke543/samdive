@@ -663,8 +663,20 @@ static partial class Supervisor {
     // written. In this process it already refuses because its creator is not
     // the application. The real executable has the right parent and is refused
     // by the lock.
+    //
+    // The ledger there is made for this case, only where there is none, and held from
+    // then on, so that it is one and the same file throughout (Book.cs). It is removed
+    // at the end, and only if it is still that file, nothing has come to it since, it
+    // holds no alarm and no run. After a failure it stays.
     static async Task ShippedEntry(long end) {
+        Check(Book.Take()==null);
+        using var book=Book.Real;
+        await ShippedOver(end,book);
+        Check(book.Note() && book.Drop(0,true)=="removed");
+    }
+    static async Task ShippedOver(long end,Book book) {
         string home=Ledger.Home(),path=Ledger.Name(home);
+        Check(string.Equals(path,book.Place,StringComparison.OrdinalIgnoreCase) && book.Holds([]));
         int launched=Launches;
         using (var other=new Ledger.Disk().Hold(path)) {
             byte[] before=State(home);
@@ -688,10 +700,12 @@ static partial class Supervisor {
                 uint id=checked((uint)entry.Id);
                 string door=Door.Name("Stop",id,born),word=await Ask(door,"look",id);
                 Check(word is "paused" or "blocked");
+                Check(word=="paused" && book.Written()); // nothing stands in this ledger, and the entry has it
                 Check(await Ask(door,"stop",id)=="accepted/"+StopMs);
                 await entry.WaitForExitAsync(budget.Token);
                 Check(entry.ExitCode==(word=="paused" ? 0 : 5));
                 OnRecord(before,State(home),word=="blocked");
+                Check(book.Holds(State(home)) && !book.Written());
             } catch { if (!entry.HasExited) entry.Kill(true); throw; }
         }
     }

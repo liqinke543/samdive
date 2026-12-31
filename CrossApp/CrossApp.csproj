@@ -9,6 +9,8 @@
   <ItemGroup>
     <!-- Withdrawn cases, kept as text until their fate is decided. See DELIVERY-R5.md. -->
     <Compile Remove="Retired/**/*.cs"/>
+    <!-- For case 29 only. -->
+    <Compile Include="../LinkTests/Book.cs" Link="Book.cs"/>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj"/>
