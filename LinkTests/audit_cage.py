@@ -136,6 +136,8 @@ def play(make,seed):
     for turn in range(dice.choice((30,60,120))):
         now+=dice.choice((0,0,1,10,10,100,100,250) if quick else (0,1,10,100,249,250,900,1999,2000,7999,8000,10000))
         act=dice.choice(('stop','old','look','look','look','see','see','see','start','start','start','start','start','judge','judge','judge','hand','hand','leave','leave','block'))
+        aside=(state.Fault,state.Wanted,state.Busy,state.Disputed) if state.Closed else None
+        fault=5 if state.Closed and seed%2 else 0 # an order that is refused behind the end
         # Everything that calls in counts first what fell due before.
         calls,was=False,state.Closed
         at=dice.choice((now,dice.randint(began if act=='see' else since,now))) # its own time, before it got the lock
@@ -194,7 +196,10 @@ def play(make,seed):
             since=now
         elif act=='hand':
             if hand:
-                if held!=1: hand=False; fell(); state.Return(0)
+                if held!=1:
+                    hand=False
+                    if not fault: fell()
+                    state.Return(fault)
             elif state.Take(): hand=True
         elif act=='leave' and world=='running' and dice.random()<.4:
             world=dice.choice((0,0,0,7)); others=dice.choice((0,0,0,1))
@@ -226,6 +231,15 @@ def play(make,seed):
         if state.Closed:
             assert final in (None,told),(final,told)
             final=told
+        # Beside that four marks can still move: each by one step of its own, and in one direction.
+        if aside:
+            f,wanted,busy,disputed=aside
+            may={aside}
+            if act in ('stop','old'): may.add((f,wanted,busy,True))
+            if act=='start': may.add((f,True,busy,disputed))
+            if act=='hand' and wanted and not busy: may.add((f,False,True,disputed))
+            if act=='hand' and busy: may.add((f or fault,wanted,False,disputed))
+            assert (state.Fault,state.Wanted,state.Busy,state.Disputed) in may,(act,aside)
         if state.Launch in ('Released','Resumed'): assert state.Ran
     # Whatever is held up: once begun, it comes to an end, and by force.
     if closed is None:
@@ -380,7 +394,12 @@ def checks(f,rounds=20000):
     # The system calls.
     assert 'const uint KillOnClose=0x2000,ActiveLimit=8;' in calls and 'CreateJobObjectW(0,0)' in calls
     ordered(body(calls,'SafeFileHandle Job(uint most) {','internal static Limits Read('),'SetInformationJobObject(','Read(job)','found.Flags!=limits.Flags || found.Active!=most')
-    assert ',0,0,false,\n                Suspended|Detached|Unicode|Extended,' in calls and 'const uint JobList=0x0002000D;' in calls
+    assert ',0,0,given!=null,\n                Suspended|Detached|Unicode|Extended,' in calls and 'const uint JobList=0x0002000D,HandleList=0x00020002;' in calls
+    # One handle by the list, or none and no inheritance at all. The job is on the list of jobs either way.
+    ordered(body(calls,'Create(SafeFileHandle job,','internal virtual bool Member('),'string block,SafeFileHandle? given=null) {','int kinds=given==null ? 1 : 2;','InitializeProcThreadAttributeList(0,kinds,0,ref bytes);',
+            'given?.DangerousAddRef(ref lent);','InitializeProcThreadAttributeList(attributes,kinds,0,ref bytes);','JobList,slot,(nuint)IntPtr.Size,0,0));','if (given!=null) {',
+            'Marshal.WriteIntPtr(slot,IntPtr.Size,given.DangerousGetHandle());','HandleList,slot+IntPtr.Size,(nuint)IntPtr.Size,0,0));','CreateProcessW(','if (lent) given!.DangerousRelease();')
+    assert calls.count('HandleList')==2 and 'kernel.Create(job,image,arguments,directory,block,heir?.Given);' in cage and cage.count('heir')==2
     ordered(calls,'WaitForSingleObject(process,0) switch {','0=>true,','258=>false,','_=>throw')
     assert calls.count('Require(Query')==2 and 'ResumeThread(thread)==1;' in calls
     # The evidence says nothing about a request. The words have to stay.
@@ -468,8 +487,11 @@ def checks(f,rounds=20000):
     ordered(until,'bool now=done();','Check(clock.ElapsedMilliseconds<milliseconds,line);','if (now) return;')
     assert 'return failed==0 ? 0 : 1;' in cases and '$"PASS {all.Length} cage cases"' in cases and 'if (result!="OK") failed++;' in cases
     assert '.Message' not in cases+runner and 'Skip' not in cases
-    ordered(body(program,'case ["--many"','case ["--nest"'),'if (!Lives(out var one)) return','Signal(full).Set();','i<2;','if (!Refused()) return 25;','others[i].Kill();','if (!Lives(out _)) return 27;')
-    assert body(program,'static bool Refused() {','\n    }').strip().split('\n')[-1].strip()=='return made.WaitForExit(2000) && !signal.WaitOne(0);' and program.count('catch (System.ComponentModel.Win32Exception)')==2==program.count('catch')
+    ordered(body(program,'case ["--many"','case ["--nest"'),'if (!Lives(out var one)) return','Signal(full).Set();','i<2;','int odd=Refused();','if (odd!=0) return odd;','others[i].Kill();','if (!Lives(out _)) return 27;')
+    assert body(program,'static int Refused() {','\n    }').strip().split('\n')[-1].strip()=='return made.WaitForExit(2000) && !signal.WaitOne(0) ? 0 : 25;' and program.count('catch (System.ComponentModel.Win32Exception')==2==program.count('catch')
+    # Not made, and for the one reason that counts. Any other number goes on up to the case, which fails with it.
+    assert 'const int Full=1816;' in program and 'catch (System.ComponentModel.Win32Exception error) { return error.NativeErrorCode==Full ? 0 : 10000+error.NativeErrorCode; }' in program
+    ordered(case('five-and-no-more'),'s.End(25000-(int)clock.ElapsedMilliseconds);','Check(end.Code is not (>=10000 and <100000),(int)(end.Code ?? 0));','Check(end is {Verdict:Verdict.Unclean,Code:3,Felled:true});')
     assert 'clock.ElapsedMilliseconds<15000' in body(program,'static bool Lives(','\n    }') and program.count('inner.Ended.Wait(20000)')==2==program.count('.Ended.Wait(')
     ordered(body(program,'case ["--owner"','case ["--frozen"'),'if (!Signal(ready).WaitOne(20000)) return 6;','.Kill();')
     ordered(body(program,'case ["--frozen"','case ["--late"'),'using var alive=Signal(lives);','Peer.Start(inner,','TickCount64<due+State.ProofMs','Kernel.Real.Code(inner.Process!)!=0','==Verdict.Unproven ? 0 : 34;')
@@ -509,7 +531,7 @@ FROZEN={
   'internal override void Begin(string name,Thr': '62925baa6a94', 'internal override uint Active(SafeFileHandle': 'd07cbcafbb51',
   'internal override bool Exited(SafeProcessHan': 'c0708df7f286', 'internal override bool Member(SafeProcessHan': 'fef20ca6a0c1',
   'internal override bool Resume(SafeFileHandle': '240e339c3117', 'internal override bool End(SafeFileHandle jo': '81a78d46b686',
-  'internal override (SafeProcessHandle Process': '07c0a37842b3', 'sealed class Stage : IDisposable {': '887109ff43d2',
+  'internal override (SafeProcessHandle Process': '211e58b39f11', 'sealed class Stage : IDisposable {': '887109ff43d2',
   'internal readonly Faulty Calls=new();': '9c3bbbace057', 'internal readonly Cage Cage;': '4a9c12f91af4', 'internal Action OnWatch=()=>{ }; // when the': 'd8978d4a531d',
   'readonly ManualResetEvent open=new(false),ar': '0733edb26f74', 'readonly bool still;': 'eae2020ef8cd', 'long hand;': '0264099f63f8', 'int watches;': '667c5db5c4a4',
   'internal long Now { get => Interlocked.Read(': 'f6cc2f826763', 'internal Stage(bool still=false,long from=10': '520bb77640ac',
@@ -534,7 +556,7 @@ FROZEN={
   '6': '2f725dc2e809', '7': '7b93a677c1e7', '8': '073cc6c5601d', '9': '99e27d96b690', '10': '9a421388d473', '11': '198b2a4106c2', '12': '2a2cefb7485e',
   '13': 'ac92323727bc', '14': '27979c792782', '15': '4bb5054a2f34', '16': '259188116023', '17': '83a096ee77ef', '18': 'b514310bd6e0', '19': '066e273904c4',
   '20': 'af07cae04a42', '21': '1e9c8ffa1ce0', '22': '2965a809d2f7', '23': '80287fbf3ba9', '24': '23106f372626', '25': 'cb47265edcc2', '26': 'b73cb9b1f2ce',
-  '27': 'c026030f75e4', '28': 'eb72c17cf815', '29': 'a6f49007fb49', '30': '2b14e1bd269c', '31': '254c6e6fe546', '32': 'a5d97bacda21', '33': '2f3f90c6f24b',
+  '27': 'c026030f75e4', '28': 'eb72c17cf815', '29': 'a6f49007fb49', '30': '7d87c8f79dd8', '31': '254c6e6fe546', '32': 'a5d97bacda21', '33': '2f3f90c6f24b',
   '34': '91346bb74621', '35': '0648ac2c92a5', '36': 'a9fa844c3541', '37': 'cde476a89818', '38': '0ed9cfa38ee5', '39': '60bdeefb8994', '40': 'dd10c6e22be7',
   '41': 'b668afc0b91c', '42': 'f53832c90fff', '43': 'af04cb7744fc', '44': '4f6b337699c4', '45': 'd635d0da85e1', '46': 'c76211a6ec9d', '47': 'b55b45e9ee54',
   '48': '3fe7df79b9a5', '49': 'b074f0b6faa4', '50': 'd24be4f7b306', 'static (string,string,Action) Of(string id,s': 'cc66d3b5fb79',
@@ -549,13 +571,14 @@ FROZEN={
   'case ["--exit",var code]: return int.Parse(c': '06e125f066dc', 'case ["--wait"]: Thread.Sleep(40000); return': 'f151f5616e17',
   'case ["--until",var name]: return Signal(nam': '3855bff86691', 'case ["--until",var ready,var name]: Signal(': '726bb8ca44aa',
   'case ["--ready",var ready]: Signal(ready).Se': '57ba1217a44f', 'case ["--orphan"]: Again("--wait"); return 0': 'e56ad8b97877',
-  'case ["--many",var full,var go]: { var other': '1814789ef80c', 'case ["--nest"]: { var inner=new Cage(); Pee': '592e80a94a5a',
+  'case ["--many",var full,var go]: { var other': '3feb7da0b9f1', 'case ["--nest"]: { var inner=new Cage(); Pee': '592e80a94a5a',
   'case ["--owner",var ready]: { Peer.Start(new': '00e6eb4e5c7d', 'case ["--frozen",var ready,var go]: { string': 'a8d9262dd565',
   'case ["--late"]: Console.WriteLine("PASS 1 c': '107599f78e39', 'case ["--leave"]: Again("--brief"); Console.': '1095a4e18662',
   'case ["--brief"]: Thread.Sleep(1500); return': '3bcb3013622c', 'case ["--eight"]: Thread.Sleep(8000); return': '785116591efe',
-  'case ["--spill"]: { string much=new(\'x\',1000': '099042f0bbe7', 'default: return 8; } }': 'fc7c74967326',
+  'case ["--spill"]: { string much=new(\'x\',1000': '099042f0bbe7', 'case ["--owned-test"]: return Owned.Run();': '2bdac60739f3', 'case ["--proxy",var lab]: return Owned.Proxy': '83e81d8072d8',
+  'case ["--fake",var how,var heard]: return Ow': '1ad7257cdd0e', 'case ["--heir",var owner,var other]: return': '2076be55121f', 'default: return 8; } }': 'fc7c74967326',
   'internal static EventWaitHandle Signal(strin': '7b3f59754dda', 'static bool Lives(out Process? made) { strin': 'ef29586b6dac',
-  'static bool Refused() { string ready=Guid.Ne': '8508a4c79840', 'static Process Again(string argument) => Pro': '229034af283e', 'static class Peer {': 'bf2e1010cf39',
+  'const int Full=1816;': '0a14ebb4aea9', 'static int Refused() { string ready=Guid.New': 'b002caf43101', 'static Process Again(string argument) => Pro': '229034af283e', 'static class Peer {': 'bf2e1010cf39',
   'static readonly string root=Environment.GetF': 'f996c5cd4958', 'static readonly string runtime=Path.GetFullP': '05b92611968e',
   'internal static void Start(Cage cage,string': '5fde66b64f5c',
  },
@@ -630,6 +653,7 @@ LAW=[
     ('if (made) Felled=true;\n        Latch(at);','if (made) Felled=true;\n        Latch(now);'),
     ('if (made) Wanted=true;\n        if (Closed) return;','if (Closed) return;\n        if (made) Wanted=true;'),('if (made) Wanted=true;\n        if (Closed) return;','if (made) Wanted=true;'),
     ('if (made) Wanted=true;\n',''),
+    ('if (Fault==0) Fault=fault;\n    }\n}','Fault=fault;\n    }\n}'),('        Busy=false;\n','        Busy=false;\n        Wanted=false;\n'),
     ('Round-Since>=LingerMs','now-Since>=LingerMs'),
     ('now-Struck>=AgainMs','now-Struck==AgainMs'),('now-Struck>=AgainMs','now-Struck>AgainMs'),('!Wanted && !Busy && again','!Wanted && again'),
 ]
@@ -653,13 +677,13 @@ MUTATIONS=[(S,a,b) for a,b in LAW]+[
     (C,'                lock (gate) state.Look(clock());\n',''),
     (C,'            job.Dispose();\n            throw;','            throw;'),
     (K,'const uint KillOnClose=0x2000','const uint KillOnClose=0'),(K,'258=>false,\n        _=>throw new Win32Exception()','_=>false'),
-    (K,'0,0,false,\n','0,0,true,\n'),(K,'Suspended|Detached','Detached'),(K,'ResumeThread(thread)==1','ResumeThread(thread)<=1'),
+    (K,'0,0,given!=null,\n','0,0,true,\n'),(K,'HandleList,slot+IntPtr.Size','HandleList,slot'),(K,'            given?.DangerousAddRef(ref lent);\n',''),(C,'block,heir?.Given)','block)'),(K,'Suspended|Detached','Detached'),(K,'ResumeThread(thread)==1','ResumeThread(thread)<=1'),
     (K,'Volatile.Read(ref held)!=null','false'),
     (K,'new SafeProcessHandle(created.Process,true)','new SafeProcessHandle(OpenProcess(created.Pid),true)'),
     (T,'Of("10","zero-is-not-gone"','Of("10","zero-is-gone"'),(T,'return failed==0 ? 0 : 1;','return 0;'),
     (T,'            s.Calls.BeforeLook=s.Hang;\n            s.Arrived();\n            Swift(','            Swift('), # found by the review
     (T,'            Check(clock.ElapsedMilliseconds<milliseconds,line);\n            if (now) return;','            if (now) return;\n            Check(clock.ElapsedMilliseconds<milliseconds,line);'),
-    (P,'                    if (!Refused()) return 25;\n',''),(P,'                if (!Signal(ready).WaitOne(20000)) return 6;\n',''),(P,'TickCount64<due+State.ProofMs','TickCount64<0'),
+    (P,'                    if (odd!=0) return odd;\n',''),(P,'error.NativeErrorCode==Full ? 0 : 10000+error.NativeErrorCode','0'),(P,'Full=1816','Full=5'),(T,'            Check(end.Code is not (>=10000 and <100000),(int)(end.Code ?? 0));\n',''),(P,'                if (!Signal(ready).WaitOne(20000)) return 6;\n',''),(P,'TickCount64<due+State.ProofMs','TickCount64<0'),
     (T,'            Until(()=>second.Ended.IsCompleted && third.Ended.IsCompleted && fourth.Ended.IsCompleted,15000);\n            foreach (var cage in new[]{second,third,fourth}) Check(',
        '            foreach (var cage in new[]{second,third,fourth}) Until(()=>cage.Ended.IsCompleted,15000);\n            foreach (var cage in new[]{second,third,fourth}) Check('), # found by the review
     (T,'            Until(()=>second.Ended.IsCompleted && third.Ended.IsCompleted && fourth.Ended.IsCompleted,15000);\n',

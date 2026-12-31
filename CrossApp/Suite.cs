@@ -194,6 +194,8 @@ static partial class Supervisor {
         long begun=now,end=begun+WatchMs;
         int rounds=0,sure=0,crossed=0,unmade=0,both=0;
         bool closed=false;
+        // What the runs had noted when the last whole round was over.
+        string[] frozen=[],kept;
         object said=new();
         Exception? error=null;
         Task? work=null;
@@ -211,6 +213,7 @@ static partial class Supervisor {
                         if (seen.Crossed) crossed++;
                         if (seen.Unmade) unmade++;
                         if (seen.Crossed && seen.Unmade) both++;
+                        try { frozen=notes.ToArray(); } catch { }
                     }
                     // Required of a round that was looked at, and of every thread.
                     Check(seen.Held);
@@ -222,6 +225,7 @@ static partial class Supervisor {
         } catch (Exception caught) { error=caught; }
         lock (said) {
             closed=true;
+            kept=frozen;
             // "sure": rounds in which the listener was made to fail and the launch
             // came to the creation. "both": of those, a creation that failed with
             // an accepted termination around it, by the record.
@@ -229,7 +233,13 @@ static partial class Supervisor {
         }
         if (error!=null) {
             Say("WATCH FAIL");
-            Explain(error);
+            // While a round is still under way, its notes and folders change. Then
+            // only what was put aside is told, and no folder is looked into.
+            if (work is {IsCompleted:true}) Explain(error);
+            else {
+                Blame(error);
+                foreach (string line in kept) Say("  here "+Told(line));
+            }
         }
         // Nothing is cleared away under a round that has not ended.
         if (work is {IsCompleted:true}) Sweep();

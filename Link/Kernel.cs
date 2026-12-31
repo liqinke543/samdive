@@ -79,7 +79,7 @@ internal class Kernel {
 
     const uint KillOnClose=0x2000,ActiveLimit=8;
     const uint Suspended=4,Detached=8,Unicode=0x400,Extended=0x80000;
-    const uint JobList=0x0002000D;
+    const uint JobList=0x0002000D,HandleList=0x00020002;
     // The exit code of everything a cage ends.
     internal const uint Forced=92;
 
@@ -105,28 +105,35 @@ internal class Kernel {
         Require(QueryLimits(job,9,out var limits,size,out uint used));
         return used==size ? limits : throw new InvalidOperationException("Limits not read");
     }
-    // Created inside the job and suspended. Inherits no handle, and gets the
-    // given variables only.
-    internal virtual (SafeProcessHandle Process,SafeFileHandle Thread) Create(SafeFileHandle job,string image,string arguments,string directory,string block) {
+    // Created inside the job and suspended. Inherits the one handle that is given,
+    // by the list, or none, and gets the given variables only.
+    internal virtual (SafeProcessHandle Process,SafeFileHandle Thread) Create(SafeFileHandle job,string image,string arguments,string directory,string block,SafeFileHandle? given=null) {
+        int kinds=given==null ? 1 : 2;
         nuint bytes=0;
-        InitializeProcThreadAttributeList(0,1,0,ref bytes);
+        InitializeProcThreadAttributeList(0,kinds,0,ref bytes);
         if (bytes is 0 or >65536) throw new InvalidOperationException("Attribute size");
         nint attributes=Marshal.AllocHGlobal((int)bytes);
-        nint slot=Marshal.AllocHGlobal(IntPtr.Size);
+        nint slot=Marshal.AllocHGlobal(2*IntPtr.Size);
         nint environment=Marshal.StringToHGlobalUni(block);
-        bool ready=false,held=false;
+        bool ready=false,held=false,lent=false;
         try {
             job.DangerousAddRef(ref held);
-            ready=InitializeProcThreadAttributeList(attributes,1,0,ref bytes);
+            given?.DangerousAddRef(ref lent);
+            ready=InitializeProcThreadAttributeList(attributes,kinds,0,ref bytes);
             Require(ready);
             Marshal.WriteIntPtr(slot,job.DangerousGetHandle());
             Require(UpdateProcThreadAttribute(attributes,0,JobList,slot,(nuint)IntPtr.Size,0,0));
+            if (given!=null) {
+                Marshal.WriteIntPtr(slot,IntPtr.Size,given.DangerousGetHandle());
+                Require(UpdateProcThreadAttribute(attributes,0,HandleList,slot+IntPtr.Size,(nuint)IntPtr.Size,0,0));
+            }
             var startup=new StartupEx {Size=(uint)Marshal.SizeOf<StartupEx>(),Attributes=attributes};
-            Require(CreateProcessW(image,new StringBuilder("\""+image+"\" "+arguments),0,0,false,
+            Require(CreateProcessW(image,new StringBuilder("\""+image+"\" "+arguments),0,0,given!=null,
                 Suspended|Detached|Unicode|Extended,environment,directory,ref startup,out var created));
             return (new SafeProcessHandle(created.Process,true),new SafeFileHandle(created.Thread,true));
         } finally {
             if (ready) DeleteProcThreadAttributeList(attributes);
+            if (lent) given!.DangerousRelease();
             if (held) job.DangerousRelease();
             Marshal.FreeHGlobal(environment);
             Marshal.FreeHGlobal(slot);

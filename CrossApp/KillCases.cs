@@ -391,7 +391,7 @@ static partial class Supervisor {
                     // Before the proof. A stop that was refused fails there, and ends as 5.
                     Check(result==(stop ? 0 : 5) && tree.TreeEmpty && tree.Id==0 && tree.Felled==clean);
                     Check(tree.Attempts==(stop ? 1 : 0) && tree.Refusals==(clean ? 0 : tree.Attempts) && tree.Blows.Length==tree.Attempts);
-                    Check(!tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});
+                    Check(!tree.Crossed && !tree.Torn && tree.Made is {Done:false,Error:Staged,Feigned:true});
                     judged=true;
                     return Task.CompletedTask;
                 }

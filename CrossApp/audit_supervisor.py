@@ -1,6 +1,7 @@
 """Offline checks of the supervisor. Reads the sources and runs models in Python.
 It does not compile or execute C#, and proves nothing about Windows."""
 from pathlib import Path
+import itertools
 import re
 root=Path(__file__).resolve().parent
 NAMES=('Supervisor.cs','Program.cs','ContainedProcess.cs','Lease.cs','Round.cs','Ledger.cs','Halt.cs','Attention.cs',
@@ -26,6 +27,12 @@ def checks(f):
     assert 'public static Task<int> Panel() => Panel(Environment.ProcessPath ?? "");' in code
     assert 'public static Task<int> Panel(string ownerImage) => Shipped(Ledger.Home,ownerImage);' in code
     assert 'Supervise(new Plan(home,"--panel-host",long.MaxValue) {Owner=ownerImage});' in code
+    # Without an argument it is its own owner, as ever. With the one that is new it is the main application in
+    # its fixed place, found from this program itself. Behind the check for an administrator, and nothing is taken in.
+    ordered(main,'IsInRole(WindowsBuiltInRole.Administrator))\n            return 2;\n','if (args is [] or ["--owned"]) {\n            int result=(args.Length==0 ? Supervisor.Panel() : Supervisor.Panel(Owner(Environment.ProcessPath))).GetAwaiter().GetResult();',
+            'if (args is not ["--panel-host",var grantPipe,var expiry]')
+    assert main.count('"--owned"')==2 and main.count('Supervisor.Panel(')==2 and len(re.findall(r'\bOwner\(',main))==2 and main.count('Samdive.exe')==1
+    assert 'System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(self)) is {Length:>0} home ? System.IO.Path.Combine(home,"Samdive.exe") : "";' in main
     run=body(code,'internal static async Task<int> Supervise(Plan plan) {','// The only place a run is settled')
     ordered(run,'patron=plan.Hold(plan.Owner);','if (patron==null) return Unstarted;','ledger.Take();','door.Listen();',
             'if (!await door.Resumed) {','if (!door.Stopped) return','return await Rested(ledger,door) ? 0 : Unknown;','opened=true;','if (!await Timely(ledger.Begin,door.Limit)) return',
@@ -188,7 +195,17 @@ def checks(f):
     assert r'@"result=\d{1,3} fault=(none|Evidence@[A-Za-z]{1,32}\.cs:\d{1,5}|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8}) "+' in f['Suite.cs']
     assert r'@"kept=(none|LaunchFailure@[0-9A-F]{8}) resumes=\d{1,9} "+calls+@")\z");' in f['Suite.cs']
     assert 'static readonly Regex watch=Whole("WATCH [0-9]{1,3} gap=[0-9]{1,6} armed="+Yes+" entered="+Yes+" code=-?[0-9]{1,3} (?:unjudged|"+\n            "result=[0-9]{1,3} fault="+Told+" kept="+Kept+" resumes=[0-9]{1,9} "+Calls+")");' in runner
-    assert 'static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of [0-9]{1,3} sure=[0-9]{1,3} crossed=[0-9]{1,3} unmade=[0-9]{1,3} both=[0-9]{1,3} (?:observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");' in runner
+    assert 'static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of ([0-9]{1,3}) sure=([0-9]{1,3}) crossed=([0-9]{1,3}) unmade=([0-9]{1,3}) both=([0-9]{1,3}) (observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");' in runner
+    # A round is counted by its own line, and the sum has to be what the lines came to.
+    assert r'turn=new Regex(@"\AWATCH ([0-9]{1,3}) gap=[0-9]{1,6} armed=(True|False) entered=(True|False) ",RegexOptions.CultureInvariant);' in runner
+    assert 'const int Turns=24;' in runner and len(re.search(r'int\[\] gaps=\{([\d,]+)\};',f['KillCases.cs'])[1].split(','))*2==24
+    ordered(body(runner,'bool Counts(string line) {','bool Fits('),'if (++Rounds>Turns) return false;','Match match=turn.Match(line);','if (!match.Success) { unknown++; return true; }','if (match.Groups[1].Value!=(Rounds-1).ToString()) return false;',
+            'if (match.Groups[2].Value!="True" || match.Groups[3].Value!="True") return true;','met=line.Contains(" crossed=True "),failed=line.Contains(" done=False ");','sure++;','if (met) crossed++;','if (failed) unmade++;','if (met && failed) both++;')
+    assert 'bool Fits(string told,int seen) { int number=int.Parse(told); return number>=seen && number<=seen+unknown; }' in runner
+    assert ('bool Agrees(Match told) => told.Groups[1].Value==Rounds.ToString() && told.Groups[2].Value==Turns.ToString() &&\n            Fits(told.Groups[3].Value,sure) && Fits(told.Groups[4].Value,crossed) && '
+            'Fits(told.Groups[5].Value,unmade) && Fits(told.Groups[6].Value,both) &&\n            Joint(told) && (int.Parse(told.Groups[6].Value)==0)==(told.Groups[7].Value=="unobserved");') in runner
+    ordered(body(runner,'bool Joint(Match told) {','bool Watch(string line) {'),'int More(int at,int seen) => int.Parse(told.Groups[at].Value)-seen;',
+            'int more=More(3,sure),met=More(4,crossed),failed=More(5,unmade),two=More(6,both);','return two>=0 && two<=Math.Min(met,failed) && met+failed-two<=more && more<=unknown;')
     assert 'Say($"WATCH rounds={rounds} of {2*gaps.Length} sure={sure} crossed={crossed} unmade={unmade} both={both} {(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");' in f['Suite.cs']
     assert 'const int longest=600,most=512*1024;' in runner
     # The runner on the watch. A failure is kept the moment it is read, wherever it stands. A line of the watch counts only behind
@@ -199,29 +216,42 @@ def checks(f):
             'public bool Clean => passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut && Watched;',
             'public bool Watched => Sums==1 && counted && !WatchFailed;','bool Watch(string line) {','if (ended!=cases.Length || passed) { Wrong(); return true; }',
             'if (line=="WATCH FAIL") { Print(line); return true; }','Match match=sum.Match(line);','if (match.Success) {',
-            'if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }','counted=true;\n                Print(line);\n                return true;','match=watch.Match(line);',
-            'if (!match.Success && line!="WATCH unknown") return false;','if (Sums!=0) { Wrong(); return true; }','Rounds++;','if (match.Success) Quote(match);',
+            'if (++Sums!=1 || !Agrees(match)) { Wrong(); return true; }','counted=true;\n                Print(line);\n                return true;','match=watch.Match(line);',
+            'if (!match.Success && line!="WATCH unknown") return false;','if (Sums!=0) { Wrong(); return true; }','if (!Counts(line)) { Wrong(); return true; }','if (match.Success) Quote(match);',
             'public void Take(string line) {','if (line=="WATCH FAIL") WatchFailed=true;','if (line.StartsWith("WATCH ",StringComparison.Ordinal) && Watch(line)) return;','if (passed) { Wrong(); return; }')
     assert len(re.findall(r'\bWatchFailed=',story))==1 and len(re.findall(r'\bcounted=',story))==1 and len(re.findall(r'\bSums(?:=(?!=)|\+\+|--)|(?:\+\+|--)Sums\b',story))==1
-    assert len(re.findall(r'\bRounds(?:=(?!=)|\+\+|--)|(?:\+\+|--)Rounds\b',story))==1 and story.count('Watch(line)')==1 and re.findall(r'return (\w+);',body(story,'bool Watch(string line) {','public void Take('))==['true']*4+['false','true','true']
+    assert len(re.findall(r'\bRounds(?:=(?!=)|\+\+|--)|(?:\+\+|--)Rounds\b',story))==1 and story.count('Watch(line)')==1 and re.findall(r'return (\w+);',body(story,'bool Watch(string line) {','public void Take('))==['true']*4+['false','true','true','true']
     assert "    if ($result.Story.WatchFailed) { 'the watch failed' }\n" in runner and "    if (!$result.Story.Watched) { 'the watch was not summed up once over its rounds' }\n" in runner
     # The runner as it reads, line by line, against what the suite can write.
+    # What the unknown lines can add together, against every way they can really be: not sure, or sure with either kind or both.
+    joint=lambda add,unknown:0<=add[3]<=min(add[1],add[2]) and add[1]+add[2]-add[3]<=add[0]<=unknown
+    for unknown in range(4):
+        real={tuple(map(sum,zip((0,0,0,0),*lines))) for lines in itertools.product(((0,0,0,0),(1,0,0,0),(1,1,0,0),(1,0,1,0),(1,1,1,1)),repeat=unknown)}
+        assert real=={add for add in itertools.product(range(-1,6),repeat=4) if joint(add,unknown)}
     def reads(lines,cases=2):
-        state=dict(ended=0,passed=False,counted=False,rounds=0,sums=0,failed=False,wrong=0,stray=0)
+        state=dict(ended=0,passed=False,counted=False,rounds=0,sums=0,failed=False,wrong=0,stray=0,unknown=0)
+        seen=[0,0,0,0] # sure, crossed, unmade, both
         ROUND=re.compile(r'WATCH \d{1,3} gap=\d{1,6} armed=(True|False) entered=(True|False) code=-?\d{1,3} (unjudged|result=\d{1,3} fault=(none|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8}) kept=(none|LaunchFailure@[0-9A-F]{8}) resumes=\d{1,9} '+CALLS+')')
-        SUM=re.compile(r'WATCH rounds=(\d{1,3}) of \d{1,3} sure=\d{1,3} crossed=\d{1,3} unmade=\d{1,3} both=\d{1,3} (observed|unobserved) \d{1,9} of \d{1,9} ms')
+        SUM=re.compile(r'WATCH rounds=(\d{1,3}) of (\d{1,3}) sure=(\d{1,3}) crossed=(\d{1,3}) unmade=(\d{1,3}) both=(\d{1,3}) (observed|unobserved) \d{1,9} of \d{1,9} ms')
         def watch(line):
             if state['ended']!=cases or state['passed']: state['wrong']+=1; return True
             if line=='WATCH FAIL': return True
             match=SUM.fullmatch(line)
             if match:
                 state['sums']+=1
-                if state['sums']!=1 or match.group(1)!=str(state['rounds']): state['wrong']+=1; return True
+                told=[int(x) for x in match.groups()[2:6]]
+                if state['sums']!=1 or match.group(1)!=str(state['rounds']) or match.group(2)!='24' or not all(a<=b<=a+state['unknown'] for a,b in zip(seen,told)) or not joint([b-a for a,b in zip(seen,told)],state['unknown']) or (told[3]==0)!=(match.group(7)=='unobserved'): state['wrong']+=1; return True
                 state['counted']=True
                 return True
             if not ROUND.fullmatch(line) and line!='WATCH unknown': return False
             if state['sums']!=0: state['wrong']+=1; return True
             state['rounds']+=1
+            if state['rounds']>24: state['wrong']+=1; return True
+            if line=='WATCH unknown': state['unknown']+=1; return True
+            if line.split()[1]!=str(state['rounds']-1): state['wrong']+=1; return True
+            if ' armed=True entered=True ' in line:
+                met,unmade=' crossed=True ' in line,' done=False ' in line
+                for i,more in enumerate((True,met,unmade,met and unmade)): seen[i]+=more
             return True
         for line in lines:
             if line=='WATCH FAIL': state['failed']=True
@@ -233,8 +263,18 @@ def checks(f):
         return state['passed'] and state['ended']==cases and state['wrong']==0 and state['stray']==0 and state['sums']==1 and state['counted'] and not state['failed']
     sure='WATCH 0 gap=0 armed=True entered=True code=5 result=5 fault=Coincided@8013153B kept=LaunchFailure@80070005 resumes=0 call=real done=False error=5 order=1-4 us=10-90 crossed=True torn=False blows=1 2-3@20-30+'
     unsure='WATCH 1 gap=200 armed=False entered=True code=5 unjudged'
-    total=lambda n:'WATCH rounds=%d of 24 sure=1 crossed=1 unmade=1 both=1 observed 900 of 12000 ms'%n
+    sums=lambda n,s,c,u,b,most=24,word=None:f'WATCH rounds={n} of {most} sure={s} crossed={c} unmade={u} both={b} {word or ("observed" if b else "unobserved")} 900 of 12000 ms'
+    total=lambda n:sums(n,1,1,1,1) if n else sums(0,0,0,0,0)
+    at=lambda n,line:re.sub(r'^WATCH \d+',f'WATCH {n}',line)
     assert reads(['CASE','CASE',sure,unsure,'WATCH unknown',total(3),'PASS']) and reads(['CASE','CASE',total(0),'PASS'])
+    # A line told as unknown leaves room for one, and no more. All 24 rounds, and what a line itself does not say.
+    assert reads(['CASE','CASE',sure,'WATCH unknown',at(2,unsure),sums(3,2,2,2,2),'PASS']) and reads(['CASE','CASE',*(at(i,sure) for i in range(24)),sums(24,24,24,24,24),'PASS'])
+    alone=sure.replace('crossed=True','crossed=False')
+    assert reads(['CASE','CASE',alone,sums(1,1,0,1,0),'PASS']) and reads(['CASE','CASE',at(0,unsure),sums(1,0,0,0,0),'PASS'])
+    for bad in ([sure,sure,sums(2,2,2,2,2)],[at(1,sure),total(1)],[sure,at(2,unsure),total(2)],[*(at(i,sure) for i in range(25)),sums(25,25,25,25,25)],[sure,sums(1,2,1,1,1)],[sure,sums(1,0,1,1,1)],[sure,sums(1,1,0,1,1)],
+                [sure,sums(1,1,1,0,1)],[sure,sums(1,1,1,1,0)],[sure,sums(1,1,1,1,1,word='unobserved')],[sure,sums(1,1,1,1,1,most=25)],[alone,sums(1,1,0,1,1)],[sure,'WATCH unknown',sums(2,3,1,1,1)],[at(0,unsure),sums(1,1,0,0,0)],[sums(0,1,0,0,0)],
+                ['WATCH unknown',sums(1,0,0,0,1)],['WATCH unknown',sums(1,0,1,1,1)],['WATCH unknown',sums(1,1,1,1,0)],['WATCH unknown',sums(1,1,1,0,1)],['WATCH unknown',sums(1,0,1,0,0)],[sure,'WATCH unknown',sums(2,2,1,1,2)]):
+        assert not reads(['CASE','CASE',*bad,'PASS']),bad
     for bad in (['CASE','CASE',sure,total(1)],['CASE','CASE',sure,'PASS'],['CASE','CASE',sure,total(2),'PASS'],['CASE','CASE',sure,total(1),total(1),'PASS'],
                 ['CASE','CASE',sure,total(1),sure,'PASS'],['CASE',sure,'CASE',total(1),'PASS'],[sure,'CASE','CASE',total(1),'PASS'],['CASE','CASE',sure,total(1),'WATCH FAIL','PASS'],
                 ['CASE','WATCH FAIL','CASE',total(0),'PASS'],['CASE','CASE',sure,total(1),'PASS','WATCH FAIL'],['CASE','CASE',sure.replace('armed=True','armed=yes'),total(1),'PASS'],
@@ -364,7 +404,7 @@ def checks(f):
             'if (failed.Count!=0) {','return 1;','Say($"PASS {count} supervisor cases");','return 0;')
     # Its output goes to a public log: no message, no text of a child as it is.
     assert not re.search(r'\.Message\b|\.StackTrace\b|\{(?:folder|file|line)\}|\+(?:folder|file|line)\b|Console\.Error',bare(suite)) and suite.count('Console.')==2
-    assert 'static string Told(string line) => shape.IsMatch(line) ? line : "unknown";' in suite and re.findall(r'Say\("  (?:here|child) "\+(\w+)',suite)==['Told']*2
+    assert 'static string Told(string line) => shape.IsMatch(line) ? line : "unknown";' in suite and re.findall(r'Say\("  (?:here|child) "\+(\w+)',suite)==['Told']*3
     assert 'Check(now<end);' in suite and re.findall(r'failed\.(\w+)',suite)==['Add','Count','Count']
     cases=''.join(f[name] for name in NAMES[9:])+code
     for name in re.findall(r'Of\("\w+","[a-z-]+",([A-Z]\w+)\)',suite): assert re.search(r'static (?:async )?(?:Task|void)\w* '+name+r'\(',cases),name
@@ -409,7 +449,7 @@ def checks(f):
             'bool made=tree.Feign(Staged,kind=="refused" ? (Action)Demand : null);','if (kind=="ahead") Demand();','tried=true;','return made;',
             'Check(result==(stop ? 0 : 5) && tree.TreeEmpty && tree.Id==0 && tree.Felled==clean);',
             'Check(tree.Attempts==(stop ? 1 : 0) && tree.Refusals==(clean ? 0 : tree.Attempts) && tree.Blows.Length==tree.Attempts);',
-            'Check(!tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});\n                    judged=true;','==(clean ? 0 : 5) && judged && tried);',
+            'Check(!tree.Crossed && !tree.Torn && tree.Made is {Done:false,Error:Staged,Feigned:true});\n                    judged=true;','==(clean ? 0 : 5) && judged && tried);',
             'Check(plan.Fault is LaunchFailure && Launches==launched+1 && Peek(folder)==(clean ? Ledger.Reading.Settled : Ledger.Reading.Open));',
             'Check(ReferenceEquals(plan.Fault,plan.Unmade) && plan.Unmade is {Error:Staged,Crossed:false,HResult:StagedResult,InnerException:null});')
     # S20, for what owner-cage-3 got wrong. A record that cannot be written: the refusal counts and the empty job is no clean end, half a
@@ -458,11 +498,11 @@ def checks(f):
     look=body(suite,'static async Task<bool> Lookout() {','public static async Task<int> Tests() {')
     ordered(look,'long begun=now,end=begun+WatchMs;','notes.Clear();','work=Task.Run(async()=>{','for (int turn=0;turn<2*gaps.Length && now<=end-RoundMs;turn++) {','var seen=await Meet(turn,end);',
             'lock (said) {','if (closed) return;','Say(roundShape.IsMatch(seen.Line) ? seen.Line : "WATCH unknown");','rounds++;','if (seen.Sure) sure++;',
-            'if (seen.Crossed) crossed++;','if (seen.Unmade) unmade++;','if (seen.Crossed && seen.Unmade) both++;','Check(seen.Held);','Check(seen.Joined);',
+            'if (seen.Crossed) crossed++;','if (seen.Unmade) unmade++;','if (seen.Crossed && seen.Unmade) both++;','try { frozen=notes.ToArray(); } catch { }','Check(seen.Held);','Check(seen.Joined);',
             'await work.WaitAsync(TimeSpan.FromMilliseconds(WatchMs));','Check(now<end);',
-            'catch (Exception caught) { error=caught; }','lock (said) {\n            closed=true;','{(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");','if (error!=null) {','Say("WATCH FAIL");','Explain(error);',
+            'catch (Exception caught) { error=caught; }','lock (said) {\n            closed=true;\n            kept=frozen;','{(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");','if (error!=null) {','Say("WATCH FAIL");','if (work is {IsCompleted:true}) Explain(error);\n            else {\n                Blame(error);\n                foreach (string line in kept) Say("  here "+Told(line));\n            }',
             'if (work is {IsCompleted:true}) Sweep();','return error==null;')
-    assert re.findall(r'\breturn ([^;]+);',look)==['error==null'] and re.findall(r'Check\(([^;]*)\);',look)==['seen.Held','seen.Joined','now<end'] and look.count('Sweep()')==1 and look.count('Say(')==3
+    assert re.findall(r'\breturn ([^;]+);',look)==['error==null'] and re.findall(r'Check\(([^;]*)\);',look)==['seen.Held','seen.Joined','now<end'] and look.count('Sweep()')==1 and look.count('Say(')==4 and bare(look).count('notes')==2 and 'stores' not in look
     # A round is begun only while a whole one fits, at its worst: to the creation, the longest gap, the one end, the door, the thread.
     assert 'const int WatchMs=12000,RoundMs=LaunchMs+16+StopMs+ShutMs+JoinMs+84;' in suite and 'internal const int StopMs=5000;' in halt and 'const int ShutMs=2000;' in halt
     assert max(int(x) for x in re.search(r'gaps=\{([\d,]+)\}',kill).group(1).split(','))==16000 and 1000+16+5000+2000+1000+84==9100<12000
@@ -629,7 +669,7 @@ attacks=[
     (K,'if (kind=="after") Demand();',''),
     (K,'if (kind=="ahead") Demand();',''),
     (K,'kind=="refused" ? (Action)Demand : null','null'),
-    (K,'Check(!tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});',''),
+    (K,'Check(!tree.Crossed && !tree.Torn && tree.Made is {Done:false,Error:Staged,Feigned:true});',''),
     (K,'Check(ReferenceEquals(plan.Fault,plan.Unmade) && plan.Unmade is {Error:Staged,Crossed:false,HResult:StagedResult,InnerException:null});',''),
     (K,'            Kept(plan,point);\n            Wellformed(','            Wellformed('),
     (K,'Wellformed(before,State(folder),true);\n            Check(Peek(folder)==Ledger.Reading.Settled);\n        }\n        // The controls.','}\n        // The controls.'),
@@ -699,7 +739,15 @@ attacks=[
     (U,'                        if (seen.Sure) sure++;\n',''),
     (U,'armed=(True|False) entered=(True|False)','armed=.* entered=.*'),
     (U,' sure={sure} crossed=',' crossed='),
-    (U,'            Say("WATCH FAIL");\n            Explain(error);','            Say("WATCH FAIL");'),
+    (U,'if (work is {IsCompleted:true}) Explain(error);\n            else {','Explain(error);\n            if (error is TimeoutException) {'), # looks into folders that still change
+    (U,'            kept=frozen;\n','            kept=notes.ToArray();\n'),
+    (K,'Check(!tree.Crossed && !tree.Torn && tree.Made','Check(!tree.Crossed && tree.Made'),
+    # The owner of the shipped way in: one place, from where this program stands.
+    (P,'if (args is [] or ["--owned"]) {','if (args is [] or ["--owned",..]) {'),
+    (P,'Supervisor.Panel(Owner(Environment.ProcessPath))','Supervisor.Panel(Owner(args[0]))'),
+    (P,'args.Length==0 ? Supervisor.Panel() : ','false ? Supervisor.Panel() : '),
+    (P,'home,"Samdive.exe") : "";','home,"Samdive.exe") : Environment.ProcessPath!;'),
+    (P,'            return 2;\n        if (args is ["--observe"','            return args is ["--owned"] ? 0 : 2;\n        if (args is ["--observe"'),
     (U,'+calls+@" kept=(none|LaunchFailure@[0-9A-F]{8}))\\z");','+calls+@" kept=.*)\\z");'),
     (RUNNER,'[+-]){0,8}";','[+-]){0,80}";'),
     (RUNNER,'Kept="(?:none|LaunchFailure@[0-9A-F]{8})";','Kept=".*";'),
@@ -709,7 +757,17 @@ attacks=[
     (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums==1 && counted;'),
     (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums>=1 && counted && !WatchFailed;'),
     (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums==1 && !WatchFailed;'),
-    (RUNNER,'if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }','if (++Sums!=1) { Wrong(); return true; }'),
+    (RUNNER,'if (++Sums!=1 || !Agrees(match)) { Wrong(); return true; }','if (++Sums!=1) { Wrong(); return true; }'),
+    (RUNNER,'if (++Rounds>Turns) return false;','++Rounds;'),
+    (RUNNER,'            if (match.Groups[1].Value!=(Rounds-1).ToString()) return false;\n',''),
+    (RUNNER,'number>=seen && number<=seen+unknown','number>=seen'),
+    (RUNNER,'Fits(told.Groups[6].Value,both) &&\n','\n'),
+    (RUNNER,'Joint(told) && ',''),
+    (RUNNER,'two>=0 && two<=Math.Min(met,failed)','two>=0 && two<=Math.Max(met,failed)'),
+    (RUNNER,'met+failed-two<=more && ',''),
+    (RUNNER,'(int.Parse(told.Groups[6].Value)==0)','(told.Groups[6].Value=="0")'),
+    (RUNNER,'if (met && failed) both++;','if (met || failed) both++;'),
+    (RUNNER,'            if (!Counts(line)) { Wrong(); return true; }\n','            Counts(line);\n'),
     (RUNNER,'if (ended!=cases.Length || passed) { Wrong(); return true; }','if (passed) { Wrong(); return true; }'),
     (RUNNER,'            if (Sums!=0) { Wrong(); return true; }\n',''),
     (RUNNER,'if (!match.Success && line!="WATCH unknown") return false;','if (!match.Success && line!="WATCH unknown") { Print(line); return true; }'),
@@ -831,7 +889,7 @@ for flaw in ('blind-strike','resume-anyway','assume-gone','no-strike','forgive',
 # mirrors Ledger.cs and Halt.cs step for step. It checks the algorithm and the
 # expectations written into the C# cases, not the C# code, not Windows sharing
 # rules and not what survives power loss.
-import hashlib,os,tempfile,itertools
+import hashlib,os,tempfile
 MOST,ROOM=4*1024*1024,1024
 class Died(Exception): pass
 class Disk:

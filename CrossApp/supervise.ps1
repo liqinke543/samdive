@@ -94,7 +94,11 @@ public static class SupervisorRun {
         // The watch behind the cases: one line a round, and one for what they come to.
         static readonly Regex watch=Whole("WATCH [0-9]{1,3} gap=[0-9]{1,6} armed="+Yes+" entered="+Yes+" code=-?[0-9]{1,3} (?:unjudged|"+
             "result=[0-9]{1,3} fault="+Told+" kept="+Kept+" resumes=[0-9]{1,9} "+Calls+")");
-        static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of [0-9]{1,3} sure=[0-9]{1,3} crossed=[0-9]{1,3} unmade=[0-9]{1,3} both=[0-9]{1,3} (?:observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");
+        static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of ([0-9]{1,3}) sure=([0-9]{1,3}) crossed=([0-9]{1,3}) unmade=([0-9]{1,3}) both=([0-9]{1,3}) (observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");
+        // The facts of a round, out of a line that has the shape above.
+        static readonly Regex turn=new Regex(@"\AWATCH ([0-9]{1,3}) gap=[0-9]{1,6} armed=(True|False) entered=(True|False) ",RegexOptions.CultureInvariant);
+        // The most rounds there can be (Suite.cs).
+        const int Turns=24;
         static readonly Regex[] facts={
             Whole("  error "+Type+" hr=[0-9A-F]{8}(?: at "+Place+")?"),
             Whole("  frame [A-Za-z0-9_.<>`|]{1,201} il=-?[0-9]{1,9}"),
@@ -115,7 +119,7 @@ public static class SupervisorRun {
         static Regex Whole(string text) => new Regex(@"\A(?:"+text+@")\z",RegexOptions.CultureInvariant);
         readonly string[] cases;
         readonly string sources;
-        int begun,ended;
+        int begun,ended,sure,crossed,unmade,both,unknown;
         bool passed,counted;
         public int Failed,Foreign,Disordered,Rounds,Sums;
         // Kept apart from everything else, and never taken back.
@@ -143,6 +147,34 @@ public static class SupervisorRun {
                 Print(text.ToString());
             }
         }
+        // Counts a round by its own line. False when it is not the next one, or one too many.
+        bool Counts(string line) {
+            if (++Rounds>Turns) return false;
+            Match match=turn.Match(line);
+            if (!match.Success) { unknown++; return true; }
+            if (match.Groups[1].Value!=(Rounds-1).ToString()) return false;
+            // Only a round that was really looked at goes into the sums.
+            if (match.Groups[2].Value!="True" || match.Groups[3].Value!="True") return true;
+            bool met=line.Contains(" crossed=True "),failed=line.Contains(" done=False ");
+            sure++;
+            if (met) crossed++;
+            if (failed) unmade++;
+            if (met && failed) both++;
+            return true;
+        }
+        // What the sum says is what the lines came to. A line that is told as unknown
+        // can have been anything, and leaves room for one.
+        bool Fits(string told,int seen) { int number=int.Parse(told); return number>=seen && number<=seen+unknown; }
+        bool Agrees(Match told) => told.Groups[1].Value==Rounds.ToString() && told.Groups[2].Value==Turns.ToString() &&
+            Fits(told.Groups[3].Value,sure) && Fits(told.Groups[4].Value,crossed) && Fits(told.Groups[5].Value,unmade) && Fits(told.Groups[6].Value,both) &&
+            Joint(told) && (int.Parse(told.Groups[6].Value)==0)==(told.Groups[7].Value=="unobserved");
+        // The four together. What the unknown lines add to each sum has to be possible for
+        // so many lines: one with both is one of either kind, and each of them is sure.
+        bool Joint(Match told) {
+            int More(int at,int seen) => int.Parse(told.Groups[at].Value)-seen;
+            int more=More(3,sure),met=More(4,crossed),failed=More(5,unmade),two=More(6,both);
+            return two>=0 && two<=Math.Min(met,failed) && met+failed-two<=more && more<=unknown;
+        }
         // A line of the watch. It stands behind every case: a round, known or not,
         // before the one sum, whose count is the count of those lines.
         bool Watch(string line) {
@@ -150,7 +182,7 @@ public static class SupervisorRun {
             if (line=="WATCH FAIL") { Print(line); return true; }
             Match match=sum.Match(line);
             if (match.Success) {
-                if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }
+                if (++Sums!=1 || !Agrees(match)) { Wrong(); return true; }
                 counted=true;
                 Print(line);
                 return true;
@@ -158,7 +190,7 @@ public static class SupervisorRun {
             match=watch.Match(line);
             if (!match.Success && line!="WATCH unknown") return false;
             if (Sums!=0) { Wrong(); return true; }
-            Rounds++;
+            if (!Counts(line)) { Wrong(); return true; }
             Print(line);
             if (match.Success) Quote(match);
             return true;

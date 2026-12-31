@@ -40,10 +40,10 @@ sealed class Faulty : Kernel {
         return done;
     }
     internal override bool End(SafeFileHandle job) { Interlocked.Increment(ref Ends); BeforeEnd(); return Endable() && base.End(job); }
-    internal override (SafeProcessHandle Process,SafeFileHandle Thread) Create(SafeFileHandle job,string image,string arguments,string directory,string block) {
+    internal override (SafeProcessHandle Process,SafeFileHandle Thread) Create(SafeFileHandle job,string image,string arguments,string directory,string block,SafeFileHandle? given=null) {
         Interlocked.Increment(ref Creates);
         BeforeCreate();
-        var made=base.Create(job,image,arguments,directory,block);
+        var made=base.Create(job,image,arguments,directory,block,given);
         Number=Cases.GetProcessId(made.Process);
         Made();
         return made;
@@ -558,7 +558,11 @@ static class Cases {
             Check(ready.WaitOne(25000));
             Check(Kernel.Real.Active(s.Cage.Job)==5 && s.Cage.Due==0);
             signal.Set();
-            Check(s.End(25000-(int)clock.ElapsedMilliseconds) is {Verdict:Verdict.Unclean,Code:3,Felled:true});
+            var end=s.End(25000-(int)clock.ElapsedMilliseconds);
+            // A start that failed with another number than that of a full cage: 10000
+            // and that number stand in place of the line.
+            Check(end.Code is not (>=10000 and <100000),(int)(end.Code ?? 0));
+            Check(end is {Verdict:Verdict.Unclean,Code:3,Felled:true});
         }),
         Of("31","cage-in-a-cage",()=>{
             using var s=new Stage();

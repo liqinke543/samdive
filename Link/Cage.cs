@@ -122,8 +122,9 @@ public sealed class Cage {
     // return. Throws when the process was not let run, or too late. The cage then
     // ends by itself, and Ended says how. A return says that the process was let run
     // and that the end was not final then. It is no permission to go on: a stop may
-    // have come in meanwhile.
-    public void Start(string image,string arguments,string directory,IEnumerable<string> variables) {
+    // have come in meanwhile. "heir" is the one handle the process inherits: its
+    // number has to be among the variables.
+    public void Start(string image,string arguments,string directory,IEnumerable<string> variables,Heir? heir=null) {
         long entered=clock();
         lock (gate) if (!state.Enter(entered,clock(),kernel.Blocked)) throw new InvalidOperationException("Stopped, used or blocked");
         SafeProcessHandle? made=null;
@@ -133,7 +134,7 @@ public sealed class Cage {
             // Nothing is created before the watch has seen the empty job.
             if (!standing.WaitOne(StandMs)) throw new InvalidOperationException("No watch");
             Go();
-            (made,thread)=kernel.Create(job,image,arguments,directory,block);
+            (made,thread)=kernel.Create(job,image,arguments,directory,block,heir?.Given);
             Volatile.Write(ref process,made);
             // Before anything else that could hang.
             Go();

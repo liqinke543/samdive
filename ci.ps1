@@ -801,7 +801,19 @@ try {
     Invoke-CrossAppSuite $true
     $lifecycleOK = $true
 } catch { Write-Output "CrossCheck lifecycle FAILED phase=$script:crossPhase" }
-# The supervisor cases run whatever came of the two suites above, so one run shows all.
+# The owned cases: a stand-in for the main application at the door of the real supervisor.
+# Before the supervisor cases, because they run only where this user has no ledger yet,
+# and case 29 of those leaves one. It takes any that it finds.
+$ownedOK = $false
+try {
+    Assert-LabStopped
+    $cage = @(Get-ChildItem -LiteralPath "$run/artifacts/bin/LinkTests" -File -Recurse -Filter LinkTests.exe)
+    if ($cage.Count -ne 1) { throw 'Expected one LinkTests program' }
+    & "$PSScriptRoot/LinkTests/owned.ps1" -Folder $cage[0].DirectoryName -Lab $isolated -Runtime $dotnetRoot -Place "$PSScriptRoot/$run/owned"
+    Assert-LabStopped
+    $ownedOK = $true
+} catch { Write-Output "Owned cases FAILED" }
+# The supervisor cases run whatever came of the suites above, so one run shows all.
 $supervisorOK = $false
 try {
     Assert-LabStopped
@@ -820,9 +832,11 @@ try {
 Write-Output "CrossCheck syntheticOK=$syntheticOK lifecycleOK=$lifecycleOK"
 Write-Output "Supervisor supervisorOK=$supervisorOK"
 Write-Output "Cage cageOK=$cageOK"
+Write-Output "Owned ownedOK=$ownedOK"
 if (!$syntheticOK -or !$lifecycleOK) { throw 'CrossApp suite failure' }
 if (!$supervisorOK) { throw 'Supervisor suite failure' }
 if (!$cageOK) { throw 'Cage suite failure' }
+if (!$ownedOK) { throw 'Owned suite failure' }
 & "$PSScriptRoot/Tests/Package.Tests.ps1"
 if (!$?) { throw 'Package checks failed' }
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml

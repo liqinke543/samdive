@@ -29,7 +29,8 @@ static class Program {
                 Signal(full).Set();
                 if (!Signal(go).WaitOne(20000)) return 24;
                 for (int i=0;i<2;i++) {
-                    if (!Refused()) return 25;
+                    int odd=Refused();
+                    if (odd!=0) return odd;
                     others[i].Kill();
                     if (!others[i].WaitForExit(10000)) return 26;
                     if (!Lives(out _)) return 27;
@@ -75,6 +76,11 @@ static class Program {
                 for (int i=0;i<1000;i++) { Console.Out.WriteLine(much); Console.Error.WriteLine(much); }
                 return 0;
             }
+            // The other suite, and the processes of it (Owned.cs).
+            case ["--owned-test"]: return Owned.Run();
+            case ["--proxy",var lab]: return Owned.Proxy(lab);
+            case ["--fake",var how,var heard]: return Owned.Fake(how,heard);
+            case ["--heir",var owner,var other]: return Owned.Inherited(uint.Parse(owner),nint.Parse(other));
             default: return 8;
         }
     }
@@ -91,14 +97,18 @@ static class Program {
         }
         return false;
     }
-    // Starts one more in a full cage. It is not made, or it is gone within two
-    // seconds and has never said that it lives.
-    static bool Refused() {
+    // What Windows says when a job has as many processes as it may have:
+    // ERROR_NOT_ENOUGH_QUOTA. Any other number is another failure.
+    const int Full=1816;
+    // Starts one more in a full cage. It is not made, and for that reason, or it is
+    // gone within two seconds and has never said that it lives. Zero then. 25: it was
+    // not refused. 10000 and the number: it was not made, and for another reason.
+    static int Refused() {
         string ready=Guid.NewGuid().ToString("N");
         using var signal=Signal(ready);
         Process made;
-        try { made=Again("--ready "+ready); } catch (System.ComponentModel.Win32Exception) { return true; }
-        return made.WaitForExit(2000) && !signal.WaitOne(0);
+        try { made=Again("--ready "+ready); } catch (System.ComponentModel.Win32Exception error) { return error.NativeErrorCode==Full ? 0 : 10000+error.NativeErrorCode; }
+        return made.WaitForExit(2000) && !signal.WaitOne(0) ? 0 : 25;
     }
     static Process Again(string argument) =>
         Process.Start(new ProcessStartInfo(Environment.ProcessPath!,argument) {UseShellExecute=false,CreateNoWindow=true})!;

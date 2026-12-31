@@ -122,8 +122,10 @@ static class Program {
             };
             return new Application().Run(sample);
         }
-        if (args.Length==0) {
-            int result=Supervisor.Panel().GetAwaiter().GetResult();
+        // "--owned": the owner is the main application, in its one place next to the
+        // folder of this program. No path is ever taken from a caller.
+        if (args is [] or ["--owned"]) {
+            int result=(args.Length==0 ? Supervisor.Panel() : Supervisor.Panel(Owner(Environment.ProcessPath))).GetAwaiter().GetResult();
             if (result==5) Console.Error.WriteLine("Supervisor unresolved. The next start is paused, and blocked until the alarm is cleared in the application.");
             if (result==8) Console.Error.WriteLine("Supervisor not started. Nothing was launched and nothing was recorded. It can only be resumed by the application that started it.");
             return result;
@@ -132,6 +134,9 @@ static class Program {
             !Supervisor.Admit("--panel-host",grantPipe,limit).GetAwaiter().GetResult()) return 2;
         return PanelHost();
     }
+    // Empty when there is no such place. Nobody is the owner then.
+    internal static string Owner(string? self) =>
+        System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(self)) is {Length:>0} home ? System.IO.Path.Combine(home,"Samdive.exe") : "";
     // The panel of an admitted host, from first to last. "opening" only lets a
     // test reach the window before it is shown.
     internal static int PanelHost(Action<PanelWindow>? opening=null) {
