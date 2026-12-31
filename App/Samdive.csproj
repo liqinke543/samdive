@@ -25,7 +25,7 @@
     <Error Condition="'$(GateHash)'==''" Text="Missing GateHash. The SHA-256 of GateFile must be recorded in Core so the DLL can be verified before it is loaded."/>
   </Target>
   <!-- Unpackaged WinUI publish is also our manual MSIX staging directory.
-       Index only this project's compiled XAML, never the runtime's PRI files. -->
+       Merge the three self-contained framework indexes with both application pages. -->
   <Target Name="PublishSamdiveResources" AfterTargets="Publish">
     <PropertyGroup>
       <_PriWork>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))\pri-$([System.Guid]::NewGuid())</_PriWork>
@@ -44,6 +44,10 @@
     <Copy SourceFiles="$(IntermediateOutputPath)%(_AppXbf.Identity)" DestinationFolder="$(PublishDir)"
           Condition="!Exists('$(PublishDir)%(_AppXbf.Identity)')"/>
     <Copy SourceFiles="@(_AppXbf->'$(PublishDir)%(Identity)')" DestinationFolder="$(_PriWork)\files"/>
+    <Error Condition="!Exists('$(PublishDir)Microsoft.UI.Xaml.Controls.pri')" Text="Missing self-contained WinUI Controls index."/>
+    <Copy SourceFiles="$(PublishDir)Microsoft.UI.Xaml.Controls.pri" DestinationFolder="$(_PriWork)\files"/>
+    <Copy SourceFiles="$(PublishDir)Microsoft.UI.pri" DestinationFolder="$(_PriWork)\files"/>
+    <Copy SourceFiles="$(PublishDir)Microsoft.WindowsAppRuntime.pri" DestinationFolder="$(_PriWork)\files"/>
     <Exec Command="MakePri.exe createconfig /cf &quot;$(_PriWork)\config.xml&quot; /dq zh-CN"/>
     <Exec Command="MakePri.exe new /pr &quot;$(_PriWork)\files&quot; /cf &quot;$(_PriWork)\config.xml&quot; /in &quot;$(_PriIdentity)&quot; /of &quot;$(_PriWork)\resources.pri&quot;"/>
     <Copy SourceFiles="$(_PriWork)\resources.pri" DestinationFolder="$(PublishDir)"/>
@@ -53,5 +57,10 @@
       <Output TaskParameter="Result" PropertyName="_IndexedXbf"/>
     </XmlPeek>
     <Error Condition="'$(_IndexedXbf)'!='$(_PriIdentity)'" Text="Published PRI must index App.xbf and Desk.xbf under $(_PriIdentity)."/>
+    <XmlPeek XmlInputPath="$(_PriWork)\dump.xml"
+             Query="//*[local-name()='ResourceMap' and @name='$(_PriIdentity)' and .//*[local-name()='ResourceMapSubtree' and (@name='Microsoft.UI.Xaml' or @name='Microsoft.UI.Xaml.Controls')]//*[local-name()='NamedResource'] and not(.//*[local-name()='NamedResource' and @name='Microsoft.UI.Xaml.Controls.pri'])]/@name">
+      <Output TaskParameter="Result" PropertyName="_ControlsInAppMap"/>
+    </XmlPeek>
+    <Error Condition="'$(_ControlsInAppMap)'!='$(_PriIdentity)'" Text="Expected WinUI resource entries inside the application map, not an opaque PRI file."/>
   </Target>
 </Project>

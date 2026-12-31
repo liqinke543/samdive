@@ -7,6 +7,16 @@ $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true'
 function Invoke-Checked {
     param([string]$Tool,[string[]]$Arguments)
     Assert-UniqueOptions $Arguments
+    if ($Arguments[0] -ceq 'verify') {
+        # The release path still requires a successful /pa verification.
+        $stdout="$run/verify.stdout.txt"
+        $stderr="$run/verify.stderr.txt"
+        $verifyTool=$Tool
+        & $verifyTool @Arguments 1> $stdout 2> $stderr
+        $exitCode=$LASTEXITCODE
+        if ($null -eq $exitCode -or $exitCode -ne 0) { throw "SignTool verify failed ($exitCode). See $stdout and $stderr" }
+        return
+    }
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
 }
@@ -128,6 +138,7 @@ Invoke-Checked dotnet @($test,(Resolve-Path "$stage/SamdiveGate.dll").Path)
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml
 if ($PreviousVersion -lt [version]'0.1.0.0' -or $PreviousVersion.Build -ge 65535) { throw 'Invalid previous version' }
 $manifest.Package.Identity.Version="$($PreviousVersion.Major).$($PreviousVersion.Minor).$($PreviousVersion.Build+1).0"
+if ($manifest.Package.Identity.Version -cne '0.1.4.0') { throw 'Unexpected package version' }
 $manifest.Save("$PSScriptRoot/$stage/AppxManifest.xml")
 Add-Type -AssemblyName System.Drawing
 foreach($size in @(44,150,50)) {
@@ -146,6 +157,7 @@ Invoke-Checked MakeAppx.exe @('pack','/d',$stage,'/p',"$run/Samdive.msix")
 Invoke-Checked MakeAppx.exe @('unpack','/p',"$run/Samdive.msix",'/d',"$run/check")
 Assert-Payload "$run/check"
 Assert-SameResources $resources (Get-ResourceDigests "$run/check") 'after unpacking'
+Invoke-Checked python @('-I','-B','-X','utf8','Tests/audit.py','--package-pri',$run,$sdkBin,$env:NUGET_PACKAGES)
 [xml]$actual=Get-Content -Raw -Encoding UTF8 "$run/check/AppxManifest.xml"
 foreach ($field in @('Name','Publisher','Version','ProcessorArchitecture')) {
     if ($actual.Package.Identity.$field -cne $manifest.Package.Identity.$field) { throw "Wrong identity $field" }

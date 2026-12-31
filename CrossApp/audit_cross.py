@@ -324,6 +324,9 @@ print('Four independent diagnostic exit mutations rejected')
 def gates(round_src, cases, ci, app):
     r,l,c,p=[' '.join(x.split()) for x in (round_src,cases,ci,app)]
     assert 'internal bool Remember(Exception error) { first??=error; return false; }' in r
+    assert 'try { map=MemoryMappedFile.CreateNew(Key(name),Capacity); } catch (Exception error) { Record("Create",error); }' in r
+    assert 'int n=view.ReadInt32(0); if (n is <1 or >250) { Record(n==0 ? "NoRecord" : "BadLength"); return; }' in r
+    assert 'if (probe.Success) { var g=probe.Groups; Log($"FixtureProbe case=' in c
     assert 'internal FixtureFault(string name) { Reset();' in r
     assert 'void Reset() { first=null; remote=null; mapError=null; }' in r
     assert 'catch (Exception failure) { if (fixture) FixtureFault.Publish(name,failure); return 3; }' in r
@@ -358,6 +361,9 @@ def gates(round_src, cases, ci, app):
 sources=[channel,lifecycle,script,panel]
 gates(*sources)
 defects=[
+ (0,'Record("Create",error);',''),
+ (0,'Record(n==0 ? "NoRecord" : "BadLength");',''),
+ (2,'if (probe.Success) {','if (false) {'),
  (0,'{1,28}','{1,24}'),
  (2,'{1,28}','{1,24}'),
  (1,'typeof(InvalidOperationException)','typeof(Exception)'),

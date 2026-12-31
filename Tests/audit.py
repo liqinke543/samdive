@@ -1,4 +1,4 @@
-"""Source-only checks, no operating system or provider calls."""
+"""Source checks by default. --package-pri additionally validates a local unpacked MSIX."""
 from pathlib import Path
 import re, xml.etree.ElementTree as ET
 for ext in ('*.props','*.csproj','*.xaml','*.xml'):
@@ -241,3 +241,134 @@ assert any('NamedResource' in i.get('Query','') for i in pri.findall('XmlPeek'))
 assert any('_IndexedXbf' in i.get('Condition','') for i in pri.findall('Error'))
 assert "'resources.pri','App.xbf','Desk.xbf'" in Path('PackageChecks.ps1').read_text()
 print('XML parsed,',len(handlers),'UI handlers found, static boundary checks passed')
+
+# Anchors from the independently signed runtime packages and test5 reference
+# (run 52764346926). Never derive these from the package under test.
+import io,json,subprocess,sys,zipfile
+FRAMEWORK={
+    'Microsoft.UI.Xaml.Controls.pri':(1258296,'70b313c42920a82e31abb988a4fdb3c5d9df55a17ac3d6f0c6e8c1994a66d46e'),
+    'Microsoft.UI.pri':(101520,'41249d80516b70abb9d358f45b757aaa0bda48b2d3f203bb7153c3c306dac145'),
+    'Microsoft.WindowsAppRuntime.pri':(8648,'5fb5d93875efaf28a5321483aa977598b72ea0f887c895fa30460f881ba9603e')}
+PATHS='1edfe5a402b3ffdc90f6515a77132239fbf02a4b4a4ae884482552005534722a'
+IDENTITY='Samdive.Windows.Test'
+ROOTS=['Files','Microsoft.UI','Microsoft.UI.Xaml','Microsoft.WindowsAppRuntime']
+PAGES={('Files','App.xbf'),('Files','Desk.xbf')}
+assert manifest.find('{*}Identity').get('Version')=='0.1.4.0'
+for filename in FRAMEWORK:
+    assert copies.count(('$(PublishDir)'+filename,r'$(_PriWork)\files'))==1
+for driver in [script,Path('ci.ps1').read_text()]:
+    call="Invoke-Checked python @('-I','-B','-X','utf8','Tests/audit.py','--package-pri',$run,$sdkBin,$env:NUGET_PACKAGES)"
+    assert driver.count(call)==1 and driver.index("'after unpacking'")<driver.index(call)<driver.index("throw 'Packed gate mismatch'")
+    assert "if ($manifest.Package.Identity.Version -cne '0.1.4.0')" in driver
+assert '$verifyTool=$Tool\n        & $verifyTool @Arguments 1> $stdout 2> $stderr\n        $exitCode=$LASTEXITCODE' in script
+assert 'if ($null -eq $exitCode -or $exitCode -ne 0) { throw' in script
+assert code.count('rootLoaded=true')==1 and 'Root.Loaded+=(_,_)=>rootLoaded=true;' in code
+assert 'if(msg==0x84D5 && w==0x5344 && l==0x0104) return rootLoaded ? 0x4C44 : 0;' in code
+
+def require(ok,reason):
+    if not ok:raise ValueError(reason)
+
+def graph(root,pages):
+    for e in root.iter():e.tag=e.tag.split('}')[-1]
+    app_map,=root.iter('ResourceMap')
+    require(app_map.get('name')==IDENTITY,'map identity')
+    require(sorted(x.get('name') for x in app_map.findall('ResourceMapSubtree'))==ROOTS,'top-level namespaces')
+    result={}
+    def walk(node,prefix):
+        names=set()
+        for item in node:
+            if item.tag not in ('NamedResource','ResourceMapSubtree'):continue
+            name=item.get('name')
+            require(name and name not in names and '/' not in name and '\\' not in name,'invalid or duplicate key')
+            names.add(name)
+            key=prefix+(name,)
+            if item.tag=='ResourceMapSubtree':
+                walk(item,key)
+                continue
+            candidates=item.findall('Candidate')
+            require(candidates,'empty candidate set')
+            if key in PAGES:
+                require(len(candidates)==1 and candidates[0].get('type','').lower()=='path'
+                        and [v.text for v in candidates[0].findall('Value')]==[name],'XBF reference')
+            result[key]=[canonical(c) for c in candidates]
+    walk(app_map,())
+    require(len(result)==len(list(app_map.iter('NamedResource')))==222+len(pages),'entry count')
+    require(set(result)&PAGES==pages,'compiled pages')
+    for page in pages:del result[page]
+    require(sum(p[0]=='Microsoft.UI.Xaml' for p in result)==168,'XAML key count')
+    require(hashlib.sha256(json.dumps(sorted(result)).encode()).hexdigest()==PATHS,'framework key paths')
+    return result
+
+def canonical(node):
+    # Retain ordering and all attributes, qualifiers and values inside each candidate.
+    text=node.text or ''
+    if len(node) and not text.strip():text=''
+    return node.tag,sorted(node.attrib.items()),text,[canonical(c) for c in node]
+
+def compare_candidates(expected,actual):
+    require(expected.keys()==actual.keys(),'different framework key sets')
+    changed=['/'.join(k) for k in sorted(expected) if actual[k]!=expected[k]]
+    require(not changed,'framework candidates differ: '+json.dumps(changed))
+
+def original_members(archive,folder,nested=False):
+    for member in archive.infolist():
+        name=member.filename.split('/')[-1]
+        if name in FRAMEWORK and member.file_size==FRAMEWORK[name][0]:
+            data=archive.read(member)
+            if hashlib.sha256(data).hexdigest()==FRAMEWORK[name][1] and not (folder/name).exists():
+                (folder/name).write_bytes(data)
+        if not nested and name.lower().endswith(('.msix','.appx')):
+            with zipfile.ZipFile(io.BytesIO(archive.read(member))) as child:
+                original_members(child,folder,True)
+
+def verify_package(run,sdk,cache):
+    tool=sdk/'MakePri.exe'
+    payload=run/'check'
+    inputs=run/'reference-files'
+    inputs.mkdir()
+    # Restore used a new locked cache. Read original members, never stage/check.
+    for pkg in cache.rglob('*.nupkg'):
+        if 'windowsapp' not in pkg.name.lower():continue
+        with zipfile.ZipFile(pkg) as archive:original_members(archive,inputs)
+    require({p.name for p in inputs.iterdir()}==set(FRAMEWORK),'missing official framework source')
+    for folder in (run/'package',payload):
+        require({p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.suffix.lower()=='.pri'}==
+                set(FRAMEWORK)|{'resources.pri'},'PRI inventory')
+        for name in FRAMEWORK:
+            require((folder/name).read_bytes()==(inputs/name).read_bytes(),'framework mismatch '+name)
+    config=run/'reference.xml'
+    ref=run/'reference.pri'
+    subprocess.run([tool,'createconfig','/cf',config,'/dq','zh-CN'],check=True)
+    subprocess.run([tool,'new','/pr',inputs,'/cf',config,'/in',IDENTITY,'/of',ref],check=True)
+    def inspect(path,output,pages):
+        subprocess.run([tool,'dump','/if',path,'/of',output,'/dt','detailed'],check=True)
+        return graph(ET.parse(output).getroot(),pages)
+    expected=inspect(ref,run/'framework.xml',set())
+    actual=inspect(payload/'resources.pri',run/'application.xml',PAGES)
+    compare_candidates(expected,actual)
+    print('Verified 224 application entries, 222 framework entries, 168 XAML keys and two compiled pages')
+
+if __name__=='__main__':
+    if not __debug__:raise RuntimeError('optimized Python refused')
+    # A valid pair of pages without the framework must not satisfy the gate.
+    empty=ET.fromstring('<ResourceMap name="Samdive.Windows.Test"><ResourceMapSubtree name="Files">'+
+        ''.join(f'<NamedResource name="{x}"><Candidate type="Path"><Value>{x}</Value></Candidate></NamedResource>'
+                for x in ('App.xbf','Desk.xbf'))+'</ResourceMapSubtree></ResourceMap>')
+    for phase in ('top-level namespaces','entry count'):
+        try:graph(empty,PAGES)
+        except ValueError as exc:require(str(exc)==phase,phase)
+        else:raise AssertionError('page-only PRI accepted')
+        if phase=='top-level namespaces':
+            for name in ROOTS[1:]:ET.SubElement(empty,'ResourceMapSubtree',name=name)
+    sample=ET.fromstring('<Candidate type="String"><Qualifier name="Language" value="zh-CN"/><Value>abc</Value></Candidate>')
+    key=('Microsoft.UI.Xaml','fixture')
+    fixed={key:[canonical(sample)]}
+    compare_candidates(fixed,fixed.copy())
+    for change in ('abc','zh-CN'):
+        altered=ET.fromstring(ET.tostring(sample,encoding='unicode').replace(change,'other'))
+        try:compare_candidates(fixed,{key:[canonical(altered)]})
+        except ValueError:pass
+        else:raise AssertionError('candidate mutation ignored')
+    if sys.argv[1:]:
+        require(len(sys.argv)==5 and sys.argv[1]=='--package-pri','unexpected arguments')
+        verify_package(*(Path(v).resolve(strict=True) for v in sys.argv[2:]))

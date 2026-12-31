@@ -1,7 +1,12 @@
 # Samdive Windows x64 build check
 
-Use a new dev/windows-v1 branch in an empty test repository. A branch creation push runs the single Windows job. Later updates do not run the job. Recreating the branch can trigger it again.
+Create dev/mainline-candidate-5 once. After its first run passes review, fast-forward dev/windows-v1 to the same commit and check its own run. The workflow pins the single parent commit, its tree and all 51 other files. Update those pins for each future candidate.
 
 The runner needs .NET 10 x64, MSVC, a Windows SDK with MakeAppx, Python 3 and PowerShell 7. ci.ps1 uses NuGet.org for initial dependency discovery and auditing. It verifies package signatures, records license metadata and repeats restore in locked mode from a local feed. First-run locks are provisional. Check package licenses, versions and hashes before trusting or distributing any build.
 
-Only synthetic tests run. Neither application is launched. The unsigned intermediate uses a test version fixture. It stays on the runner. Only lock files, license metadata and an unsigned package digest are retained after success. This check does not validate signing, deployment, device access, service integration or upgrade safety.
+Only synthetic tests run. Neither application is launched. The unsigned intermediate uses version 0.1.4.0. It stays on the runner. Only lock files, license metadata and an unsigned package digest are retained after success. This check does not validate signing, deployment, device access, service integration or upgrade safety.
+
+
+The offline packager takes -PreviousVersion 0.1.3.0 for this build. It needs Python 3 and MakePri from the same x64 SDK as MakeAppx. CI and the offline build check the unpacked resource map against a separate merge of three hash-pinned framework indexes extracted from restored NuGet archives. The expected framework path digest comes from run 52764346926. A two-page map without the framework must fail. SignTool verification must exit zero. Its two output streams stay separate in the local build directory.
+
+The window subclass exposes a read-only readiness query for ordinary interactive smoke testing. Only Root.Loaded sets the in-memory flag. The response contains no user data and has no authorization role.

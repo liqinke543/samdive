@@ -6,6 +6,12 @@ root with `python3 -B Tests/mutate.py`. This checks source structure only, not C
 import contextlib, io, pathlib, runpy
 real=pathlib.Path.read_text
 cases=[
+ ('App/Desk.xaml.cs','Root.Loaded+=(_,_)=>rootLoaded=true;','rootLoaded=true;','false readiness before Loaded'),
+ ('App/Desk.xaml.cs','rootLoaded ? 0x4C44 : 0','0x4C44','unconditional ready response'),
+ ('build.ps1','1> $stdout 2> $stderr','*> $stdout','combined verify streams'),
+ ('build.ps1','--package-pri','--wrong','offline package gate omitted'),
+ ('ci.ps1','--package-pri','--wrong','CI package gate omitted'),
+ ('ci.ps1','-cne \'0.1.4.0\'','-cne \'0.1.3.0\'','wrong CI version'),
  ('Core/Keyring.cs','return blocked || vault.Unresolved;','return blocked;','restart forgets pending save'),
  ('Core/Keyring.cs','if(!vault.Unresolved) throw','if(false) throw','unverified pending mark'),
  ('Core/Keyring.cs','if(restored && !prior) Commit();','if(restored) Commit();','failed recovery trusts old pointer'),
@@ -109,6 +115,8 @@ cases=[
  ('App/Desk.xaml.cs','        s.Rekey();\n        string note;\n        try { keys.Save(value);','        s.Invalidate();\n        string note;\n        try { keys.Save(value);','saving a key keeps the account generation'),
  ('App/Desktop.cs','store[Pointer]=user;','store[Pointer]=user; new PasswordVault();\n    }\n}\npublic sealed class Extra { void M() { new Windows.Security.Credentials.PasswordVault();','credential API used outside the locker'),
 ]
+cases.extend(('App/Samdive.csproj','$(PublishDir)'+name,'$(PublishDir)missing.pri','framework input removed: '+name)
+             for name in ('Microsoft.UI.Xaml.Controls.pri','Microsoft.UI.pri','Microsoft.WindowsAppRuntime.pri'))
 def run(path=None,old=None,new=None):
     def patched(self,*args,**kwargs):
         text=real(self,*args,**kwargs)

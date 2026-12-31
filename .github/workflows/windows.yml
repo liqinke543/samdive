@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1', 'dev/mainline-candidate-4']
+    branches: ['dev/windows-v1', 'dev/mainline-candidate-5']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/mainline-candidate-4') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/mainline-candidate-5') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -29,10 +29,10 @@ jobs:
           $commitCode = $LASTEXITCODE
           if ($commitCode -ne 0) { throw 'Cannot read candidate' }
           $parents = @($header | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
-          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent 1de07eebe09821f21fc64aa4b6b3837b4b5c9a0f') { throw 'Unexpected parent' }
-          $tree = git rev-parse "1de07eebe09821f21fc64aa4b6b3837b4b5c9a0f^{tree}"
+          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent b6786ce3723c3dfd96064606401ac0391f9604a3') { throw 'Unexpected parent' }
+          $tree = git rev-parse "b6786ce3723c3dfd96064606401ac0391f9604a3^{tree}"
           $treeCode = $LASTEXITCODE
-          if ($treeCode -ne 0 -or $tree -cne 'e5e0c525ede70b5d8375ef5afc85a4992a0f9125') { throw 'Unexpected parent tree' }
+          if ($treeCode -ne 0 -or $tree -cne '88eeefadaff501199b5ba0c5b87517a198012acf') { throw 'Unexpected parent tree' }
           $tracked = @(git ls-tree -r HEAD)
           $listCode = $LASTEXITCODE
           if ($listCode -ne 0 -or $tracked.Count -ne 52) { throw 'Unexpected source count' }
@@ -40,11 +40,11 @@ jobs:
             'App/App.xaml' = '43db81cc438b1a1fef751753bc03cddbc3a73326'
             'App/App.xaml.cs' = '115699341192927256ed1293cb20ac9326951074'
             'App/Desk.xaml' = '42e858b37f711a5d68c21bbb1ce86be20aa3a666'
-            'App/Desk.xaml.cs' = '5e1775e40513f9ac4df3e684db8c5d6c7f9b029a'
+            'App/Desk.xaml.cs' = 'f371abefdeb780bbba4ddc4592498553c6ad2de3'
             'App/Desktop.cs' = 'f0bf6d997bc385d134ce1e7e8810d94bc1a724a6'
             'App/Freeze.cs' = 'dc842ba2467691c019030fd3f9bd808e73e086c7'
-            'App/Samdive.csproj' = '2f3bcd0778be6e30438fc98201125ac0511b45c8'
-            'AppxManifest.xml' = '498d2ab4b6cb148baa6011618b7657724c825293'
+            'App/Samdive.csproj' = 'ce85a30e8af15d224687ce602749e6d18ddd6562'
+            'AppxManifest.xml' = 'beb7e1f8bbd06502d9362feaa3efb3899c82b168'
             'Core/Codex.cs' = '2c71260821fe7eb6e4746e823e8d327c8682be4b'
             'Core/Core.csproj' = 'c221d2065810e800db9268b7eaae747a3d18ba09'
             'Core/CredentialProof.cs' = 'bb9a81c5e75c626a482363a47a172c1081d86a00'
@@ -63,7 +63,7 @@ jobs:
             'CrossApp/Regression.cs' = '4dc15f414d3ec5a4a9bfefe0a17188a0d0e09df5'
             'CrossApp/Round.cs' = '9c33be595becf00c2abab119e26214b4575178b7'
             'CrossApp/WindowsDesk.cs' = '2c5ede4fe0b97217555ffa21af8dfec3d02c3ed4'
-            'CrossApp/audit_cross.py' = 'bc4fb57bd4a0d16af74bbbeba9946e482c761c91'
+            'CrossApp/audit_cross.py' = 'e3b8cbcc3accc876313b27857476b806d833fcea'
             'Directory.Build.props' = '9d9d2693010f8f5a8f05ea870fae20eb8d62ad07'
             'Native/gate.cpp' = '1478a094e30f1eef35afc996d3e85360926c2b40'
             'Native/test.cpp' = 'e08f33c3ea04d85de67cf2d5a49326de6bd80fca'
@@ -71,7 +71,7 @@ jobs:
             'PackageChecks.ps1' = 'da607327f174fe6cd72ec57eabfd1c6fcec5684b'
             'Pilot/Pilot.csproj' = '3864b2276d51dfbb8120cb9de1bd90d0c95c5c99'
             'Pilot/Program.cs' = 'c82b010d5d862af43b212c6a72ce2c47320a4d42'
-            'README.md' = 'a531d812a26484199a490b78ddfb06d3a049bee9'
+            'README.md' = '138acd44722d71c287557d16872adf99635276ed'
             'Tests/Build.Tests.ps1' = 'da3d8d80259f53ef2f6966c833a6a34c84b89bd9'
             'Tests/FifthReview.cs' = '4882abfe98c1337673ace19f5fa2287475a51433'
             'Tests/FourthReview.cs' = 'c025c1b311ba2eb2e4fe7423807823c23801d429'
@@ -82,11 +82,11 @@ jobs:
             'Tests/SixthReview.cs' = '7deffeaf8d8f478bb6fcc27e024e231e422bf03d'
             'Tests/Tests.csproj' = 'c79673de279cb8235de99be047607fae38959e22'
             'Tests/ThirdReview.cs' = '00db4238846bd90236d8666d116c11e46d155606'
-            'Tests/audit.py' = '0f2281c24d010c3e2e63c630a9eb1307109baf8c'
-            'Tests/mutate.py' = '85f2b15b387ab9f6ec9c65348c24b6e82ba3077b'
+            'Tests/audit.py' = '0c2ca80ae3c42282e0832b0348627c6c44b63249'
+            'Tests/mutate.py' = 'ccdd9054f0266760024ec25ac2a7514d677b921f'
             'Tests/restart_model.py' = 'bd0c2ef6a1f955e10504805be666f5dfaea00ade'
-            'build.ps1' = '8620bcbfb4855f2dd8b387ff759c09dee76a9ae2'
-            'ci.ps1' = '28b81af75b74248dbeffad90d9faaea740f6ba12'
+            'build.ps1' = '71ac22296e6984633b170d1aba9ccdc6be1b830a'
+            'ci.ps1' = 'cebd9dbe8d2451ce7f140fd77c4d9b2c3e9edb76'
             'global.json' = '2a74454d8d9ab7f468387bb4997ba1309bb6ef1a'
           }
           git diff --quiet HEAD --

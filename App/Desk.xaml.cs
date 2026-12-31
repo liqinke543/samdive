@@ -25,8 +25,11 @@ public sealed partial class Desk : Window {
     bool changing, composing, exiting, registered;
     ContentDialog? dialog;
     long Now=>Environment.TickCount64;
+    // A process-local readiness bit. Only the root Loaded handler can set it.
+    bool rootLoaded;
     public Desk() {
         InitializeComponent();
+        Root.Loaded+=(_,_)=>rootLoaded=true;
         h=WinRT.Interop.WindowNative.GetWindowHandle(this);
         hook=Message;
         if(!SetWindowSubclass(h,hook,1,0)) throw new InvalidOperationException();
@@ -75,6 +78,8 @@ public sealed partial class Desk : Window {
         Render(registered?"快捷键已注册":"快捷键冲突，请改键或使用托盘");
     }
     nint Message(nint hwnd,uint msg,nint w,nint l,nuint id,nuint data) {
+        // Read-only WM_APP query from the interactive acceptance check.
+        if(msg==0x84D5 && w==0x5344 && l==0x0104) return rootLoaded ? 0x4C44 : 0;
         if(msg==0x312){ShowPanel();return 0;}
         if(msg==0x10 && !exiting){HidePanel();return 0;}
         if(msg==0x10D) composing=true;
