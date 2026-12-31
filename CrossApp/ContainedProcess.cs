@@ -44,7 +44,7 @@ sealed partial class ContainedProcess : IDisposable {
     [DllImport(Kernel)] static extern bool InitializeProcThreadAttributeList(nint list,int count,int flags,ref nuint size);
     [DllImport(Kernel)] static extern bool UpdateProcThreadAttribute(nint list,uint flags,nuint attribute,nint value,nuint size,nint old,nint returned);
     [DllImport(Kernel)] static extern void DeleteProcThreadAttributeList(nint list);
-    [DllImport(Kernel,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    [DllImport(Kernel,SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern bool CreateProcessW(string file,StringBuilder command,nint processSecurity,nint threadSecurity,
         bool inherit,uint flags,nint environment,string directory,ref StartupEx startup,out Created created);
     [DllImport(Kernel)] static extern uint SuspendThread(SafeFileHandle thread);
@@ -100,11 +100,12 @@ sealed partial class ContainedProcess : IDisposable {
                     used==size && actual.Flags==limits.Flags && actual.Active==limits.Active);
         } catch { job.Dispose(); throw; }
     }
-    public void Start(string mode,string pipe,long cutoff,Action check,bool failStart=false,bool failMembership=false,Action<uint>? onSuspended=null,MembershipProbe probe=MembershipProbe.None,Func<Func<bool>,bool>? release=null) {
+    public void Start(string mode,string pipe,long cutoff,Action check,bool failStart=false,bool failMembership=false,Action<uint>? onSuspended=null,MembershipProbe probe=MembershipProbe.None,Func<Func<bool>,bool>? release=null,Func<Func<bool>,bool>? create=null) {
         bool isSample=mode is "--orders" or "--draft" or "--tree-unit";
         Require(outer || Heir==null);
         // Of the processes inside a host only the test unit may wrap the release.
         Require(release==null || outer || mode=="--tree-unit");
+        Require(create==null || outer);
         bool leased=isSample || mode=="--observe";
         Require(!ExitWatch.Outstanding && process==null && !job.IsClosed && Guid.TryParseExact(pipe,"N",out _) &&
                 (outer ? mode is "--panel-host" or "--tree-host" or "--tree-guardian" or "--tree-server" or "--tree-client" || Supervisor.Honorable(mode) || Supervisor.Scripted(mode) || Supervisor.Raced(mode) : isSample || mode is "--observe" or "--fixture-peer" or "--fixture-parent"));
@@ -139,10 +140,39 @@ sealed partial class ContainedProcess : IDisposable {
             // No console for anybody, the observer and the samples included: a
             // console brings a host process of its own into the job, which is
             // counted and limited there. They all speak through named pipes.
-            if (!CreateProcessW(exe,command,0,0,Heir!=null,Suspended|Extended|DetachedProcess|0x400,environment,
-                                   AppContext.BaseDirectory,ref startup,out var created)) throw new LaunchFailure();
-            process=new SafeProcessHandle(created.Process,true);
-            using var thread=new SafeFileHandle(created.Thread,true);
+            Created created=default;
+            // What Windows said to a creation that failed, read at once.
+            int native=-1;
+            // Made before the call, so that nothing has to be made behind it: the
+            // two handles of a created process are owned at once, before anything
+            // else happens, and by what ends and waits for this process ever after.
+            var host=new SafeProcessHandle();
+            using var thread=new SafeFileHandle();
+            bool Make() {
+                var before=Stamp();
+                bool done=CreateProcessW(exe,command,0,0,Heir!=null,Suspended|Extended|DetachedProcess|0x400,environment,
+                                         AppContext.BaseDirectory,ref startup,out created);
+                if (done) {
+                    Marshal.InitHandle(host,created.Process);
+                    process=host;
+                    Marshal.InitHandle(thread,created.Thread);
+                } else native=Marshal.GetLastWin32Error();
+                // Only now the record, which may fail and changes nothing above.
+                Wrote(before,done,done ? 0 : native,false);
+                return done;
+            }
+            // Judged once, behind the call, from what was written down around it.
+            if (!(create==null ? Make() : create(Make))) {
+                int error=native;
+                if (Made is {} known && !known.Done) error=known.Error;
+                if (process==null) host.Dispose();
+                throw new LaunchFailure(error,Crossed);
+            }
+            // A wrapper that says "created" and created nothing.
+            if (process==null) {
+                host.Dispose();
+                throw new Rejected(Failure.Unproven);
+            }
             Id=created.Pid;
             bool member;
             try { member=IsProcessInJob(process,job,out var inside) && inside && Active()==1; }
@@ -238,7 +268,7 @@ sealed partial class ContainedProcess : IDisposable {
             }
             StartupEx startup=new(){Size=(uint)Marshal.SizeOf<StartupEx>(),Attributes=attributes};
             if (!CreateProcessW(exe,command,0,0,heir!=null,Extended|DetachedProcess|0x400,environment,
-                                AppContext.BaseDirectory,ref startup,out var created)) throw new LaunchFailure();
+                                AppContext.BaseDirectory,ref startup,out var created)) throw new LaunchFailure(Marshal.GetLastWin32Error(),false);
             // Held until the other handle is open, so the number means this process.
             using var process=new SafeProcessHandle(created.Process,true);
             using var thread=new SafeFileHandle(created.Thread,true);
@@ -407,7 +437,18 @@ sealed partial class ContainedProcess : IDisposable {
     }
 }
 
-sealed class LaunchFailure : Exception { }
+// "Error" is the number Windows gave to the creation, read at once behind the
+// call, or the one a test gave. -1: no failed call is on record. "Crossed": an
+// accepted termination was under way during the call (see ContainedProcess.Crossed).
+sealed class LaunchFailure : Exception {
+    internal int Error { get; }
+    internal bool Crossed { get; }
+    internal LaunchFailure(int error,bool crossed) {
+        Error=error;
+        Crossed=crossed;
+        HResult=error<0 ? unchecked((int)0x80004005) : unchecked((int)(0x80070000u|((uint)error&0xFFFF)));
+    }
+}
 sealed class MembershipFailure : Exception { }
 sealed class PeerFailure(uint code) : Exception { public uint Code => code; }
 

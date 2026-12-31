@@ -100,7 +100,9 @@ static partial class Supervisor {
             Of("S7","ends-deaf-hosts",Deaf),
             Of("S8","ends-behind-busy-launch",Busy),
             Of("S12","stop-or-release",Crossing),
-            Of("S13","fresh-request",Fresh)
+            Of("S13","fresh-request",Fresh),
+            Of("S19","stop-around-creation",Midway),
+            Of("S20","records-fail",Unwritten)
         ]),
         new("state",45000,[
             Of("64","kinship",Kinship),
@@ -146,11 +148,20 @@ static partial class Supervisor {
     // names out of this program, numbers, and the bare name and line of a source
     // file: no message of an exception, no path, no content of a file. What a
     // child left behind is printed only in the one shape Supervise() writes.
+    // The second line of a run: its creation and its terminations, in numbers.
+    const string calls=@"call=(none|(real|feigned) done=(True|False) error=-?\d{1,10} order=\d{1,9}-\d{1,9} us=\d{1,12}-\d{1,12}) crossed=(True|False) torn=(True|False) "+
+        @"blows=\d{1,3}( \d{1,9}-\d{1,9}@\d{1,12}-\d{1,12}[+-]){0,8}";
     static readonly System.Text.RegularExpressions.Regex shape=new(
-        @"\Arun --[a-z-]{1,24} result=\d{1,3} stopped=(True|False) gone=(True|False) spare=-?\d{1,9} attempts=\d{1,9} refusals=\d{1,9} "+
+        @"\A(?:run --[a-z-]{1,24} result=\d{1,3} stopped=(True|False) gone=(True|False) spare=-?\d{1,9} attempts=\d{1,9} refusals=\d{1,9} "+
         @"drains=\d{1,9} resumes=\d{1,9} renewals=\d{1,9} left=(closed|\d{1,10}) lag=\d{1,9} host=(none|alive|\d{1,10}) cleared=(True|False) "+
-        @"fault=(none|Evidence@[A-Za-z]{1,32}\.cs:\d{1,5}|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8})\z");
+        @"fault=(none|Evidence@[A-Za-z]{1,32}\.cs:\d{1,5}|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8})"+
+        @"|made --[a-z-]{1,24} "+calls+@" kept=(none|LaunchFailure@[0-9A-F]{8}))\z");
     static string Told(string line) => shape.IsMatch(line) ? line : "unknown";
+    // A round of the watch, in its one shape or not at all.
+    static readonly System.Text.RegularExpressions.Regex roundShape=new(
+        @"\AWATCH \d{1,3} gap=\d{1,6} armed=(True|False) entered=(True|False) code=-?\d{1,3} (unjudged|"+
+        @"result=\d{1,3} fault=(none|Evidence@[A-Za-z]{1,32}\.cs:\d{1,5}|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8}) "+
+        @"kept=(none|LaunchFailure@[0-9A-F]{8}) resumes=\d{1,9} "+calls+@")\z");
     static string Name(string? text) => text==null ? "none" :
         new(text.Take(100).Select(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '<' or '>' or '`' or '|' ? c : '_').ToArray());
     static void Blame(Exception error) {
@@ -168,9 +179,61 @@ static partial class Supervisor {
         foreach (string folder in stores)
             try {
                 string file=Path.Combine(folder,"notes.txt");
-                if (File.Exists(file)) foreach (string line in File.ReadLines(file).Take(12)) Say("  child "+Told(line));
+                if (File.Exists(file)) foreach (string line in File.ReadLines(file).Take(24)) Say("  child "+Told(line));
                 Say($"  ledger {State(folder).Length} bytes {Peek(folder)}");
             } catch (Exception lost) { Say("  store unreadable "+Name(lost.GetType().Name)); }
+    }
+    // The watch has a time of its own, behind the five groups and outside their
+    // limits. A round is begun only while a whole one still fits, at its worst:
+    // the time to come to the creation, the longest gap, the one end of a run,
+    // the closing of the door, the wait for the thread of the round, and a rest.
+    // A disk that does not answer is not in this sum. It is what the limit behind
+    // it is for.
+    const int WatchMs=12000,RoundMs=LaunchMs+16+StopMs+ShutMs+JoinMs+84;
+    static async Task<bool> Lookout() {
+        long begun=now,end=begun+WatchMs;
+        int rounds=0,sure=0,crossed=0,unmade=0,both=0;
+        bool closed=false;
+        object said=new();
+        Exception? error=null;
+        Task? work=null;
+        notes.Clear();
+        try {
+            work=Task.Run(async()=>{
+                for (int turn=0;turn<2*gaps.Length && now<=end-RoundMs;turn++) {
+                    var seen=await Meet(turn,end);
+                    // Nothing more is said once the watch has been summed up.
+                    lock (said) {
+                        if (closed) return;
+                        Say(roundShape.IsMatch(seen.Line) ? seen.Line : "WATCH unknown");
+                        rounds++;
+                        if (seen.Sure) sure++;
+                        if (seen.Crossed) crossed++;
+                        if (seen.Unmade) unmade++;
+                        if (seen.Crossed && seen.Unmade) both++;
+                    }
+                    // Required of a round that was looked at, and of every thread.
+                    Check(seen.Held);
+                    Check(seen.Joined);
+                }
+            });
+            await work.WaitAsync(TimeSpan.FromMilliseconds(WatchMs));
+            Check(now<end);
+        } catch (Exception caught) { error=caught; }
+        lock (said) {
+            closed=true;
+            // "sure": rounds in which the listener was made to fail and the launch
+            // came to the creation. "both": of those, a creation that failed with
+            // an accepted termination around it, by the record.
+            Say($"WATCH rounds={rounds} of {2*gaps.Length} sure={sure} crossed={crossed} unmade={unmade} both={both} {(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");
+        }
+        if (error!=null) {
+            Say("WATCH FAIL");
+            Explain(error);
+        }
+        // Nothing is cleared away under a round that has not ended.
+        if (work is {IsCompleted:true}) Sweep();
+        return error==null;
     }
     public static async Task<int> Tests() {
         int count=0;
@@ -209,10 +272,13 @@ static partial class Supervisor {
         }
         Say($"TOTAL {now-all} ms");
         Say($"LAG drains={ContainedProcess.Emptied} later={ContainedProcess.Later} most={ContainedProcess.Longest} ms");
+        bool watched=await Lookout();
         if (failed.Count!=0) {
             Say($"FAIL {failed.Count} of {count} supervisor cases: {string.Join(' ',failed)}");
             return 1;
         }
+        // No count behind a watch that broke. The run has failed.
+        if (!watched) return 1;
         Say($"PASS {count} supervisor cases");
         return 0;
     }

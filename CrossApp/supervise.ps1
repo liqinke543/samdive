@@ -87,12 +87,21 @@ public static class SupervisorRun {
         static readonly Regex begin=Whole("BEGIN ("+Id+" "+Word+")");
         static readonly Regex end=Whole("CASE ("+Id+" "+Word+") (PASS|FAIL) [0-9]{1,9} ms");
         static readonly Regex pass=Whole("PASS ([0-9]{1,4}) supervisor cases");
+        // The creation and the terminations of a run, in numbers (ContainedProcess.Calls).
+        const string Calls="call=(?:none|(?:real|feigned) done="+Yes+" error=-?[0-9]{1,10} order=[0-9]{1,9}-[0-9]{1,9} us=[0-9]{1,12}-[0-9]{1,12}) crossed="+Yes+" torn="+Yes+
+            " blows=[0-9]{1,3}(?: [0-9]{1,9}-[0-9]{1,9}@[0-9]{1,12}-[0-9]{1,12}[+-]){0,8}";
+        const string Told="(?:none|Evidence@"+Place+"|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8})",Kept="(?:none|LaunchFailure@[0-9A-F]{8})";
+        // The watch behind the cases: one line a round, and one for what they come to.
+        static readonly Regex watch=Whole("WATCH [0-9]{1,3} gap=[0-9]{1,6} armed="+Yes+" entered="+Yes+" code=-?[0-9]{1,3} (?:unjudged|"+
+            "result=[0-9]{1,3} fault="+Told+" kept="+Kept+" resumes=[0-9]{1,9} "+Calls+")");
+        static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of [0-9]{1,3} sure=[0-9]{1,3} crossed=[0-9]{1,3} unmade=[0-9]{1,3} both=[0-9]{1,3} (?:observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");
         static readonly Regex[] facts={
             Whole("  error "+Type+" hr=[0-9A-F]{8}(?: at "+Place+")?"),
             Whole("  frame [A-Za-z0-9_.<>`|]{1,201} il=-?[0-9]{1,9}"),
             Whole("  (?:here|child) run --[a-z-]{1,24} result=[0-9]{1,3} stopped="+Yes+" gone="+Yes+" spare=-?[0-9]{1,9} attempts=[0-9]{1,9} refusals=[0-9]{1,9} "+
                 "drains=[0-9]{1,9} resumes=[0-9]{1,9} renewals=[0-9]{1,9} left=(?:closed|[0-9]{1,10}) lag=[0-9]{1,9} host=(?:none|alive|[0-9]{1,10}) cleared="+Yes+
-                " fault=(?:none|Evidence@"+Place+"|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8})"),
+                " fault="+Told),
+            Whole("  (?:here|child) made --[a-z-]{1,24} "+Calls+" kept="+Kept),
             Whole("  (?:here|child) unknown"),
             Whole("  ledger [0-9]{1,9} bytes (?:Settled|Open)"),
             Whole("  store unreadable "+Type),
@@ -107,13 +116,16 @@ public static class SupervisorRun {
         readonly string[] cases;
         readonly string sources;
         int begun,ended;
-        bool passed;
-        public int Failed,Foreign,Disordered;
-        public bool Cut;
+        bool passed,counted;
+        public int Failed,Foreign,Disordered,Rounds,Sums;
+        // Kept apart from everything else, and never taken back.
+        public bool Cut,WatchFailed;
         public Story(string[] cases,string sources) { this.cases=cases; this.sources=sources; }
         public int Ended => ended;
         public string Open => begun>ended ? cases[ended] : "none";
-        public bool Clean => passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut;
+        public bool Clean => passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut && Watched;
+        // The watch was summed up once, over as many rounds as it had lines, and did not fail.
+        public bool Watched => Sums==1 && counted && !WatchFailed;
         void Print(string text) { if (!Cut) Console.WriteLine("SUP | "+text); }
         void Stray() { if (++Foreign<=20) Print("line withheld"); }
         void Wrong() { if (++Disordered<=20) Print("line out of order"); }
@@ -131,7 +143,30 @@ public static class SupervisorRun {
                 Print(text.ToString());
             }
         }
+        // A line of the watch. It stands behind every case: a round, known or not,
+        // before the one sum, whose count is the count of those lines.
+        bool Watch(string line) {
+            if (ended!=cases.Length || passed) { Wrong(); return true; }
+            if (line=="WATCH FAIL") { Print(line); return true; }
+            Match match=sum.Match(line);
+            if (match.Success) {
+                if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }
+                counted=true;
+                Print(line);
+                return true;
+            }
+            match=watch.Match(line);
+            if (!match.Success && line!="WATCH unknown") return false;
+            if (Sums!=0) { Wrong(); return true; }
+            Rounds++;
+            Print(line);
+            if (match.Success) Quote(match);
+            return true;
+        }
         public void Take(string line) {
+            // Wherever it stands.
+            if (line=="WATCH FAIL") WatchFailed=true;
+            if (line.StartsWith("WATCH ",StringComparison.Ordinal) && Watch(line)) return;
             if (passed) { Wrong(); return; }
             Match match=begin.Match(line);
             if (match.Success) {
@@ -286,7 +321,8 @@ public static class SupervisorRun {
             Console.WriteLine("Supervisor launcher ms="+result.Milliseconds+" limit="+limit+" late="+result.Late+" exit="+result.Code+
                 " left="+result.Left+" active="+last.Active+" started="+last.Total+" unread="+result.Unread+" stderr="+result.ErrorBytes);
             Console.WriteLine("Supervisor cases ended="+result.Story.Ended+" of "+cases.Length+" failed="+result.Story.Failed+" withheld="+result.Story.Foreign+
-                " disordered="+result.Story.Disordered+" cut="+result.Story.Cut+" open="+result.Story.Open);
+                " disordered="+result.Story.Disordered+" cut="+result.Story.Cut+" open="+result.Story.Open+
+                " rounds="+result.Story.Rounds+" sums="+result.Story.Sums+" watched="+result.Story.Watched+" watchfail="+result.Story.WatchFailed);
             return result;
         } finally {
             if (ready) DeleteProcThreadAttributeList(attributes);
@@ -299,7 +335,7 @@ public static class SupervisorRun {
 '@
 # The list of the cases, out of the reviewed source.
 $cases=@([regex]::Matches([IO.File]::ReadAllText("$PSScriptRoot/Suite.cs"),'Of\("(\w+)","([a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value+' '+$_.Groups[2].Value })
-if ($cases.Count -ne 102 -or @($cases | Sort-Object -Unique).Count -ne 102) { throw 'Unexpected list of cases' }
+if ($cases.Count -ne 104 -or @($cases | Sort-Object -Unique).Count -ne 104) { throw 'Unexpected list of cases' }
 $self=[Security.Principal.WindowsIdentity]::GetCurrent()
 $user=$self.User
 # The build output belongs to the administrators group, which the cases do without.
@@ -334,7 +370,7 @@ try {
     } finally { $seen.Dispose() }
     Write-Host "Supervisor launcher session=$([Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive) processors=$([Environment]::ProcessorCount) admin=$admin"
     if ($admin) { throw 'Supervisor cases would run as administrator' }
-    # Five groups with 270 seconds between them, inside one outer limit.
+    # Five groups with 270 seconds between them and the watch with 12 behind them, inside one outer limit.
     $result=[SupervisorRun]::Run($token,$Folder,$block,300000,[string[]]$cases,$PSScriptRoot)
 } finally { [SupervisorRun]::Close($token) }
 $wrong=@(
@@ -344,6 +380,8 @@ $wrong=@(
     if ($result.Unread) { 'output did not end' }
     if ($result.Left -ne 0) { 'left processes behind' }
     if (!$result.Story.Clean) { 'not every case passed exactly once' }
+    if ($result.Story.WatchFailed) { 'the watch failed' }
+    if (!$result.Story.Watched) { 'the watch was not summed up once over its rounds' }
 )
 foreach ($what in $wrong) { Write-Host "Supervisor verdict: $what" }
 if ($wrong.Count -ne 0) { throw 'Supervisor cases did not pass' }

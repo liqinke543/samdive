@@ -35,7 +35,7 @@ sealed partial class ContainedProcess {
 //    shipped Admit/Pulse/Halt, for every check the host makes.
 static partial class Supervisor {
     internal static bool Scripted(string mode) => mode is "--rogue-plain" or "--rogue-receipt" or "--rogue-echo" or
-        "--rogue-stale" or "--rogue-slow" or "--rogue-leftover" or "--rogue-deaf" or "--rogue-mute" or
+        "--rogue-stale" or "--rogue-slow" or "--rogue-leftover" or "--rogue-deaf" or "--rogue-still" or "--rogue-mute" or
         "--rogue-proxy" or "--rogue-agent" or "--tree-warden" or "--tree-forger" or "--tree-broker";
     internal static Task<int> Stray(string role,string key,long until) => role switch {
         "--rogue-proxy"=>Proxy(key,until),
@@ -65,8 +65,10 @@ static partial class Supervisor {
         string previous="";
         for (int round=1;;round++) {
             string challenge=await pipe.Receive();
-            // "--rogue-deaf" goes on answering and never stops anything.
-            if (round==3 && role!="--rogue-deaf") {
+            // "--rogue-deaf" goes on answering and never stops anything. Nor does
+            // "--rogue-still", which is the host of the watch and of nothing else:
+            // whatever ends a run of it came from outside.
+            if (round==3 && role is not ("--rogue-deaf" or "--rogue-still")) {
                 // The word of another run is not the word of this one.
                 await pipe.Send("stop/"+(role=="--rogue-stale" ? Guid.NewGuid().ToString("N") : challenge.Split('/')[0]));
                 await Task.Delay(25000);
@@ -763,21 +765,95 @@ static partial class Supervisor {
         Check(await Stop(warden)=="accepted/"+StopMs);
         await Cleared(warden,folder,end);
     }
+    // The end of a run at one fixed point of its launch, on the launching thread,
+    // which goes on only when "act" is over: before the call that creates the host,
+    // during it, behind it, and with the host contained and still suspended.
+    // Nobody can stop Windows in the middle of that call. So "inside" calls nothing:
+    // the end falls between the two moments of a creation that then fails with a
+    // number no real one gives. That shows what the supervisor makes of the two
+    // facts. It does not show what Windows does, which the watch behind the cases
+    // looks for. Before and behind, the creation is real and is to succeed.
+    const int Staged=1359, StagedResult=unchecked((int)0x8007054F);
+    static readonly string[] points={"before","inside","behind","suspended"};
+    static void Break(Plan plan,string point,Action<ContainedProcess> act) {
+        if (point=="suspended") { plan.Suspended=act; return; }
+        plan.Create=(tree,create)=>{
+            if (point=="inside") return tree.Feign(Staged,()=>act(tree));
+            if (point!="behind") act(tree);
+            bool made=create();
+            if (point=="behind") { Check(made); act(tree); }
+            return made;
+        };
+    }
+    // What is left then, wherever it was: nothing, and the thread never ran. In
+    // front of the created process one termination may not have met it.
+    static void Broken(ContainedProcess tree,string point) {
+        Check(tree.TreeEmpty && tree.ResumeCalls==0 && tree.Drains==1 && tree.Refusals==0 && tree.Felled);
+        Check(tree.Attempts==1 || point is "before" or "behind" && tree.Attempts==2);
+        if (point=="inside") Check(tree.Id==0 && !tree.HostExited);
+        if (point is "behind" or "suspended") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced);
+        // Behind a termination that was over, the host was really created: it is
+        // there, never ran, and the second termination, the one that met it, ended it.
+        // A creation that failed there would be a failure and not this.
+        if (point=="before") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced && tree.Attempts==2);
+        // The two facts as they were written down, and where the first termination
+        // stands to the creation by the moments.
+        var known=tree.Made;
+        var blows=tree.Blows;
+        Check(known!=null && !tree.Torn && blows.Length==tree.Attempts && blows.All(blow=>blow.Accepted));
+        var made=known.GetValueOrDefault();
+        bool inside=point=="inside";
+        Check(made.Feigned==inside && made.Done==!inside && made.Error==(inside ? Staged : 0));
+        var first=blows[0];
+        Check(point switch {
+            "before"=>first.Returned.Order<made.Before.Order,
+            "inside"=>first.Entered.Order>made.Before.Order && first.Returned.Order<made.After.Order,
+            _=>first.Entered.Order>made.After.Order
+        });
+        Check(tree.Crossed==inside);
+    }
+    // What the launch is told as, and what is kept of the creation. "Coincided"
+    // only where the end fell into it, and then the failure as it was, apart, with
+    // its number. Nothing is wrapped into anything.
+    static void Kept(Plan plan,string point) {
+        bool inside=point=="inside";
+        Check((plan.Fault is Coincided)==inside && plan.Fault is {InnerException:null} && (plan.Unmade!=null)==inside);
+        if (inside) Check(plan.Unmade is {Error:Staged,Crossed:true,HResult:StagedResult,InnerException:null});
+    }
     // The listener fails. A host that deviates in nothing would otherwise end with 0.
     static async Task StopUnheard(long end) {
-        string folder=Store();
-        int launched=Launches,heard=0;
-        var plan=new Plan(()=>In(folder),"--rogue-plain",Math.Min(end,now+9000)) {
-            Listen=async(pipe,token)=>{
-                // Hears the user's request first, which is two connections: one for the
-                // offer, one for the frame made from it. Fails once the host is being launched.
-                if (heard++<2) { await pipe.WaitForConnectionAsync(token); return; }
-                while (Launches==launched) await Task.Delay(1,token);
-                throw new IOException("injected");
-            }
-        };
-        Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);
-        Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);
+        foreach (string point in points) {
+            string folder=Store();
+            int launched=Launches,heard=0;
+            bool injected=false,judged=false;
+            var lost=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var plan=new Plan(()=>In(folder),"--rogue-plain",Math.Min(end,now+9000)) {
+                Listen=async(pipe,token)=>{
+                    // Hears the user's request first, which is two connections: one for the
+                    // offer, one for the frame made from it. Fails when the launch is there.
+                    if (heard++<2) { await pipe.WaitForConnectionAsync(token); return; }
+                    await lost.Task.WaitAsync(token);
+                    injected=true;
+                    throw new IOException("injected");
+                },
+                Judged=(tree,result)=>{
+                    Check(result==5);
+                    Broken(tree,point);
+                    judged=true;
+                    return Task.CompletedTask;
+                }
+            };
+            Break(plan,point,tree=>{
+                Check(!tree.Felled && tree.Attempts==0);
+                lost.SetResult();
+                long limit=now+2000;
+                while (!tree.Felled) { Check(now<limit); Thread.Sleep(1); }
+            });
+            Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);
+            Check(injected && judged);
+            Kept(plan,point);
+            Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);
+        }
     }
     // A request after the verdict is answered "late" and changes nothing.
     static async Task StopLate(long end) {

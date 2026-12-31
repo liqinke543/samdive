@@ -6,6 +6,8 @@ root=Path(__file__).resolve().parent
 NAMES=('Supervisor.cs','Program.cs','ContainedProcess.cs','Lease.cs','Round.cs','Ledger.cs','Halt.cs','Attention.cs',
        'Suite.cs','SupervisorCases.cs','PauseCases.cs','RepairCases.cs','RaceCases.cs','KillCases.cs')
 files={name:(root/name).read_text() for name in NAMES}
+RUNNER='supervise.ps1'
+files[RUNNER]=(root/RUNNER).read_text()
 def body(text,start,stop):
     return text.split(start,1)[1].split(stop,1)[0]
 def ordered(text,*parts):
@@ -43,8 +45,12 @@ def checks(f):
     assert 'throw new Evidence(Path.GetFileName(file),line);' in code and '.Message' not in code and 'CallerArgumentExpression' not in code
     assert code.count('ledger.Settle(')==1 and code.count('new ContainedProcess(')==1 and 'const int Unknown=5, Unstarted=8;' in code
     # Ending a job: at once, counted, and proven only by a count of zero and the end of the host, in time.
-    ordered(body(code,'internal bool Strike() {','bool Struck {'),'lock (arbitration) {','Attempts++;','bool met=process!=null;',
-            'if (Attempts>Denials && TerminateJobObject(job,Forced)) {','felled=true;','struck|=met;','return true;','Refusals++;','return false;')
+    # What owner-cage-3 got wrong: a record stood in front of what decides. Now the marks and the count come first, and the record behind them.
+    strike=body(code,'internal bool Strike() {','bool Struck {')
+    ordered(strike,'lock (arbitration) {','Attempts++;','bool met=process!=null;','var entered=Stamp();',
+            'if (Attempts>Denials && TerminateJobObject(job,Forced)) {','felled=true;','struck|=met;','Jot(entered,true);','return true;',
+            '} catch (ObjectDisposedException) { }','Refusals++;','Jot(entered,false);','return false;')
+    assert strike.count('Jot(')==2 and strike.count('Refusals++;')==1 and strike.count('felled=true;')==1 and not re.search(r'\bnew\b|\.Add\(|\$"|ToArray|List<|Wrote\(|\bFlaw\b',strike)
     ordered(body(code,'public async Task<bool> Drain(long until) {','// One line for the log'),'Drains++;','bool none=Left()==0;','if (none && (process==null || Exited)) {','return Environment.TickCount64<until;',
             'if (Environment.TickCount64>=until) return false;','if (!none && !Struck) {','if (tries++==3) return false;','if (!Strike())')
     assert 'uint Left() { try { return Tally(Active()); } catch (Rejected) { return uint.MaxValue; } }' in code
@@ -93,6 +99,161 @@ def checks(f):
     assert touch.count('ref stopped')==2 and 'internal bool Free => !Stopped && clock()>=Interlocked.Read(ref quiet);' in touch
     ordered(body(code,'static async Task Connect(','static async Task Bind('),'door?.Cut.ThrowIfCancellationRequested();','plan.Suspended?.Invoke(tree);',
             'return door.Release(()=>Environment.TickCount64<until && plan.Thaw(thaw));','CreateLinkedTokenSource(door?.Cut ?? default);','actual!=tree.Id) throw new WrongPeer();')
+    # What owner-cage-2 got wrong: "a termination was accepted" and "the creation failed" are two facts, and neither says why.
+    # Each is written down between two moments of one count, on the thread that makes the call. A failed creation is told as
+    # an end only when those moments show an accepted termination under way during it, and then as "Coincided", cause open.
+    assert 'internal readonly record struct Moment(long Order,long Ticks);' in code and 'Moment Stamp() => new(Interlocked.Increment(ref order),Stopwatch.GetTimestamp());' in code
+    assert 'internal readonly record struct Blow(Moment Entered,Moment Returned,bool Accepted);' in code
+    assert 'internal readonly record struct Creation(Moment Before,Moment After,bool Done,int Error,bool Feigned);' in code
+    # Room for the records is there before the job has an owner. Where one is written, only numbers go into it.
+    part=bare(body(code,'sealed partial class ContainedProcess {','static partial class Supervisor {'))
+    for text in ('const int Slots=8;','readonly Blow[] blows=new Blow[Slots];','int noted;','Creation made;','bool tried,torn;','internal Action<string>? Flaw;'): assert part.count(text)==1,text
+    assert code.count('Stamp()')==5 and job.count('Stamp()')==1 and not re.search(r'List<|sealed record|\.Add\(|\bMade=',part) and not re.search(r'List<|\.Add\(|\bMade=',job) and part.count('new Blow[')==1
+    assert 'internal Creation? Made { get { lock (arbitration) return tried ? made : null; } }' in code and 'internal Blow[] Blows { get { lock (arbitration) return blows[..noted]; } }' in code
+    assert 'internal bool Torn { get { lock (arbitration) return torn; } }' in code
+    ordered(body(code,'internal bool Crossed {','// Inside the lock, and behind the counts'),'lock (arbitration) {','if (torn || !tried) return false;','for (int i=0;i<noted;i++)',
+            'if (blows[i].Accepted && blows[i].Entered.Order<made.After.Order && blows[i].Returned.Order>made.Before.Order) return true;','return true;\n                return false;\n')
+    crossing=bare(body(code,'internal bool Crossed {','// Inside the lock, and behind the counts'))
+    assert len(re.findall(r'\breturn\b',crossing))==3 and not re.search(r'felled|struck|Refusals|Attempts|Drains|Cleared|process\b',crossing)
+    jot=body(code,'void Jot(Moment entered,bool accepted) {','// Behind the handles of a process')
+    ordered(jot,'try {','Flaw?.Invoke("blow");','var returned=Stamp();','if (noted<Slots) blows[noted++]=new(entered,returned,accepted);','else torn=true;','} catch { torn=true; }')
+    wrote=body(code,'void Wrote(Moment before,bool done,int error,bool feigned) {','// Tests only: a creation that calls nothing')
+    ordered(wrote,'try {','Flaw?.Invoke("creation");','var after=Stamp();','lock (arbitration) {','made=new(before,after,done,error,feigned);','tried=true;','} catch { torn=true; }')
+    # Neither can fail into anything but "torn", and neither touches what decides.
+    for text in (jot,wrote):
+        assert text.count('try {')==1==text.count('catch { torn=true; }') and text.lstrip().startswith('try {') and text.rstrip().endswith('}')
+        assert not re.search(r'\bthrow\b|\bnew [A-Z]|\$"|ToArray|List<|felled|struck|Refusals|Attempts|Drains|Cleared|process\b|\bjob\b|\breturn\b',bare(text))
+    assert part.count('Jot(')==3 and part.count('Wrote(')==2 and job.count('Wrote(')==1 and len(re.findall(r'\btorn=',part))==4 and len(re.findall(r'\b(?:tried|noted)(?:=|\+\+)',part))==2
+    # The hole in a record is read by "Crossed" and by the log, and by nothing that decides.
+    assert len(re.findall(r'\btorn\b',part))==7 and len(re.findall(r'\bTorn\b',bare(code.split('    // Synthetic descendants')[0]+job)))==2
+    ordered(body(code,'internal bool Feign(int error,Action? during=null) {','// Ends every process in the job'),'Require(outer);','var before=Stamp();','during?.Invoke();',
+            'Wrote(before,false,error,true);','return false;')
+    # A failure of a record is never one that a shipped run can be given: only a test sets it.
+    assert len(re.findall(r'\bFlaw=',shipped))==1 and 'using var tree=new ContainedProcess(until+2500,outer:true) {Denials=plan.Denials,Flaw=plan.Flaw};' in code
+    assert 'public Action<string>? Flaw;' in code and re.findall(r'Flaw\?\.Invoke\("(\w+)"\)',code+job)==['blow','creation']
+    # Never called by what is shipped.
+    assert len(re.findall(r'\bFeign\(',shipped))==1
+    # A created process is owned by its two handles before anything else happens, and nothing is made behind the call to do so.
+    ordered(job,'check();\n            // No console for anybody','Created created=default;','int native=-1;','var host=new SafeProcessHandle();','using var thread=new SafeFileHandle();',
+            'bool Make() {','var before=Stamp();','bool done=CreateProcessW(exe,command,0,0,Heir!=null,Suspended|','if (done) {','Marshal.InitHandle(host,created.Process);','process=host;',
+            'Marshal.InitHandle(thread,created.Thread);','} else native=Marshal.GetLastWin32Error();','Wrote(before,done,done ? 0 : native,false);','return done;',
+            'if (!(create==null ? Make() : create(Make))) {','int error=native;','if (Made is {} known && !known.Done) error=known.Error;','if (process==null) host.Dispose();',
+            'throw new LaunchFailure(error,Crossed);','if (process==null) {\n                host.Dispose();\n                throw new Rejected(Failure.Unproven);\n            }\n            Id=created.Pid;','bool member;')
+    make=body(job,'bool Make() {','// Judged once, behind the call')
+    assert not re.search(r'\bnew\b|\$"|\bthrow\b|\btry\b|Require\(|Check\(',bare(make)) and make.count('CreateProcessW(')==1
+    between=body(make,'AppContext.BaseDirectory,ref startup,out created);','Wrote(')
+    assert bare(between).split()==['if','(done)','{','Marshal.InitHandle(host,created.Process);','process=host;','Marshal.InitHandle(thread,created.Thread);','}','else','native=Marshal.GetLastWin32Error();']
+    assert job.count('created.Process')==2 and job.count('created.Thread')==2 and job.count('new SafeProcessHandle(created.Process,true)')==1 and job.count('process=host;')==1
+    assert job.index('new SafeProcessHandle(created.Process,true)')>job.index('internal static System.Diagnostics.Process Fork(') and re.findall(r'\bprocess=(?!=)(\w+)',job)==['host','new','null']
+    assert 'Require(create==null || outer);' in job and job.count('CreateProcessW(exe,')==2 and job.count('new LaunchFailure(')==2
+    assert 'throw new LaunchFailure(Marshal.GetLastWin32Error(),false);' in job and job.count('Marshal.GetLastWin32Error()')==2 and 'GetHRForLastWin32Error' not in job
+    assert '[DllImport(Kernel,SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]\n    static extern bool CreateProcessW(' in job
+    ordered(body(job,'sealed class LaunchFailure : Exception {','sealed class MembershipFailure'),'internal int Error { get; }','internal bool Crossed { get; }',
+            'internal LaunchFailure(int error,bool crossed) {','Error=error;','Crossed=crossed;',
+            'HResult=error<0 ? unchecked((int)0x80004005) : unchecked((int)(0x80070000u|((uint)error&0xFFFF)));')
+    connect=body(code,'static async Task Connect(','static async Task Bind(')
+    ordered(connect,'},create:door==null || plan==null ? null : make=>plan.Create(tree,make));',
+            'catch (Rejected) when (door is {Cut.IsCancellationRequested:true}) { throw new OperationCanceledException(); }',
+            'catch (LaunchFailure error) {','if (plan!=null) plan.Unmade=error;','if (door!=null && error.Crossed) throw new Coincided();','throw;','if (plan?.Running!=null)')
+    # Where the failure is caught nothing is read that can still change, nothing is wrapped, and no number of Windows is asked about.
+    assert not re.search(r'Felled|Cut\b|Cancel|\.Error\b|HResult|InnerException|\bwhen\b|Stopped|Deadline',bare(body(connect,'catch (LaunchFailure error) {','if (plan?.Running!=null)')))
+    assert bare(code).count('LaunchFailure')==2 and 'public Func<ContainedProcess,Func<bool>,bool> Create=(_,create)=>create();' in code
+    assert 'sealed class Coincided : OperationCanceledException { }' in code and code.count('new Coincided(')==1 and code.count('new OperationCanceledException(')==1
+    assert 'public LaunchFailure? Unmade;' in code and len(re.findall(r'\bUnmade=',code))==1
+    assert 'internal bool Felled { get { lock (arbitration) return felled; } }' in code
+    # What a launch is told as decides nothing: not the result, not the proof, not the ledger.
+    verdict=''.join(line for line in bare(body(run,'long due=door.Finish();','} catch (Exception error) {')).splitlines(True) if 'Note($"' not in line)
+    assert not re.search(r'Unmade|Crossed|Coincided|Fault|Made\b|Blows|[Tt]orn|\bFlaw\b|\bnoted\b|\btried\b',verdict+body(code,'static async Task<bool> Proven(','// Shared by the shipped launch')+ledger+halt)
+    # The second line of a run for the log: numbers and fixed words, next to the first, and never in the ledger.
+    ordered(run,'void Report() {','Note($"run {plan.Mode} result={result} stopped={stopped} gone={gone} spare={due-now} {tree.Facts()} fault={Told(plan.Fault)}");',
+            'try { Note($"made {plan.Mode} {tree.Calls()} kept={Told(plan.Unmade)}"); } catch { }','Report();','if (plan.Judged!=null) await plan.Judged(tree,result);')
+    said=body(code,'internal string Calls() {','static partial class Supervisor {')
+    ordered(said,'string call="call=none";','if (Made is {} known)',
+            'call=$"call={(known.Feigned ? "feigned" : "real")} done={known.Done} error={known.Error} order={known.Before.Order}-{known.After.Order} us={Micro(known.Before)}-{Micro(known.After)}";',
+            'var all=Blows;','return $"{call} crossed={Crossed} torn={Torn} blows={all.Length}"+',
+            'string.Concat(all.Select(blow=>$" {blow.Entered.Order}-{blow.Returned.Order}@{Micro(blow.Entered)}-{Micro(blow.Returned)}{(blow.Accepted ? "+" : "-")}"));')
+    assert 'long Micro(Moment moment) => (moment.Ticks-origin)*1000000/Stopwatch.Frequency;' in code and 'readonly long origin=Stopwatch.GetTimestamp();' in code
+    # The same shape in the suite and in the runner, and what Calls() writes fits it.
+    CALLS=r'call=(none|(real|feigned) done=(True|False) error=-?\d{1,10} order=\d{1,9}-\d{1,9} us=\d{1,12}-\d{1,12}) crossed=(True|False) torn=(True|False) blows=\d{1,3}( \d{1,9}-\d{1,9}@\d{1,12}-\d{1,12}[+-]){0,8}'
+    head,tail=CALLS.split('blows=')
+    assert 'const string calls=@"'+head+'"+\n        @"blows='+tail+'";' in f['Suite.cs']
+    assert r'@"|made --[a-z-]{1,24} "+calls+@" kept=(none|LaunchFailure@[0-9A-F]{8}))\z");' in f['Suite.cs'] and r'@"\A(?:run --[a-z-]{1,24} result=' in f['Suite.cs']
+    runner=f[RUNNER]
+    native=CALLS.replace(r'\d','[0-9]').replace('(True|False)','"+Yes+"').replace('(','(?:')
+    head,tail=native.split(' blows=')
+    assert head.endswith('+"') and 'const string Calls="'+head[:-1]+'\n            " blows='+tail+'";' in runner
+    assert 'Kept="(?:none|LaunchFailure@[0-9A-F]{8})";' in runner and 'Whole("  (?:here|child) made --[a-z-]{1,24} "+Calls+" kept="+Kept),' in runner
+    # A round of the watch, and what the rounds come to: one shape each, the same in the suite and in the runner.
+    assert r'@"\AWATCH \d{1,3} gap=\d{1,6} armed=(True|False) entered=(True|False) code=-?\d{1,3} (unjudged|"+' in f['Suite.cs']
+    assert r'@"result=\d{1,3} fault=(none|Evidence@[A-Za-z]{1,32}\.cs:\d{1,5}|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8}) "+' in f['Suite.cs']
+    assert r'@"kept=(none|LaunchFailure@[0-9A-F]{8}) resumes=\d{1,9} "+calls+@")\z");' in f['Suite.cs']
+    assert 'static readonly Regex watch=Whole("WATCH [0-9]{1,3} gap=[0-9]{1,6} armed="+Yes+" entered="+Yes+" code=-?[0-9]{1,3} (?:unjudged|"+\n            "result=[0-9]{1,3} fault="+Told+" kept="+Kept+" resumes=[0-9]{1,9} "+Calls+")");' in runner
+    assert 'static readonly Regex sum=Whole("WATCH rounds=([0-9]{1,3}) of [0-9]{1,3} sure=[0-9]{1,3} crossed=[0-9]{1,3} unmade=[0-9]{1,3} both=[0-9]{1,3} (?:observed|unobserved) [0-9]{1,9} of [0-9]{1,9} ms");' in runner
+    assert 'Say($"WATCH rounds={rounds} of {2*gaps.Length} sure={sure} crossed={crossed} unmade={unmade} both={both} {(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");' in f['Suite.cs']
+    assert 'const int longest=600,most=512*1024;' in runner
+    # The runner on the watch. A failure is kept the moment it is read, wherever it stands. A line of the watch counts only behind
+    # every case, a round only before the sum, and the sum once, over as many rounds as there were lines.
+    story=body(runner,'public sealed class Story {','// At most so many bytes of a line')
+    assert 'WATCH' not in body(story,'static readonly Regex[] facts={','};') and runner.count('"WATCH')==6 and story.count('Whole("WATCH')==2
+    ordered(story,'bool passed,counted;','public int Failed,Foreign,Disordered,Rounds,Sums;','public bool Cut,WatchFailed;',
+            'public bool Clean => passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut && Watched;',
+            'public bool Watched => Sums==1 && counted && !WatchFailed;','bool Watch(string line) {','if (ended!=cases.Length || passed) { Wrong(); return true; }',
+            'if (line=="WATCH FAIL") { Print(line); return true; }','Match match=sum.Match(line);','if (match.Success) {',
+            'if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }','counted=true;\n                Print(line);\n                return true;','match=watch.Match(line);',
+            'if (!match.Success && line!="WATCH unknown") return false;','if (Sums!=0) { Wrong(); return true; }','Rounds++;','if (match.Success) Quote(match);',
+            'public void Take(string line) {','if (line=="WATCH FAIL") WatchFailed=true;','if (line.StartsWith("WATCH ",StringComparison.Ordinal) && Watch(line)) return;','if (passed) { Wrong(); return; }')
+    assert len(re.findall(r'\bWatchFailed=',story))==1 and len(re.findall(r'\bcounted=',story))==1 and len(re.findall(r'\bSums(?:=(?!=)|\+\+|--)|(?:\+\+|--)Sums\b',story))==1
+    assert len(re.findall(r'\bRounds(?:=(?!=)|\+\+|--)|(?:\+\+|--)Rounds\b',story))==1 and story.count('Watch(line)')==1 and re.findall(r'return (\w+);',body(story,'bool Watch(string line) {','public void Take('))==['true']*4+['false','true','true']
+    assert "    if ($result.Story.WatchFailed) { 'the watch failed' }\n" in runner and "    if (!$result.Story.Watched) { 'the watch was not summed up once over its rounds' }\n" in runner
+    # The runner as it reads, line by line, against what the suite can write.
+    def reads(lines,cases=2):
+        state=dict(ended=0,passed=False,counted=False,rounds=0,sums=0,failed=False,wrong=0,stray=0)
+        ROUND=re.compile(r'WATCH \d{1,3} gap=\d{1,6} armed=(True|False) entered=(True|False) code=-?\d{1,3} (unjudged|result=\d{1,3} fault=(none|[A-Za-z0-9_`]{1,64}@[0-9A-F]{8}) kept=(none|LaunchFailure@[0-9A-F]{8}) resumes=\d{1,9} '+CALLS+')')
+        SUM=re.compile(r'WATCH rounds=(\d{1,3}) of \d{1,3} sure=\d{1,3} crossed=\d{1,3} unmade=\d{1,3} both=\d{1,3} (observed|unobserved) \d{1,9} of \d{1,9} ms')
+        def watch(line):
+            if state['ended']!=cases or state['passed']: state['wrong']+=1; return True
+            if line=='WATCH FAIL': return True
+            match=SUM.fullmatch(line)
+            if match:
+                state['sums']+=1
+                if state['sums']!=1 or match.group(1)!=str(state['rounds']): state['wrong']+=1; return True
+                state['counted']=True
+                return True
+            if not ROUND.fullmatch(line) and line!='WATCH unknown': return False
+            if state['sums']!=0: state['wrong']+=1; return True
+            state['rounds']+=1
+            return True
+        for line in lines:
+            if line=='WATCH FAIL': state['failed']=True
+            if line.startswith('WATCH ') and watch(line): continue
+            if state['passed']: state['wrong']+=1
+            elif line=='CASE': state['ended']+=1
+            elif line=='PASS': state['passed']=True
+            else: state['stray']+=1
+        return state['passed'] and state['ended']==cases and state['wrong']==0 and state['stray']==0 and state['sums']==1 and state['counted'] and not state['failed']
+    sure='WATCH 0 gap=0 armed=True entered=True code=5 result=5 fault=Coincided@8013153B kept=LaunchFailure@80070005 resumes=0 call=real done=False error=5 order=1-4 us=10-90 crossed=True torn=False blows=1 2-3@20-30+'
+    unsure='WATCH 1 gap=200 armed=False entered=True code=5 unjudged'
+    total=lambda n:'WATCH rounds=%d of 24 sure=1 crossed=1 unmade=1 both=1 observed 900 of 12000 ms'%n
+    assert reads(['CASE','CASE',sure,unsure,'WATCH unknown',total(3),'PASS']) and reads(['CASE','CASE',total(0),'PASS'])
+    for bad in (['CASE','CASE',sure,total(1)],['CASE','CASE',sure,'PASS'],['CASE','CASE',sure,total(2),'PASS'],['CASE','CASE',sure,total(1),total(1),'PASS'],
+                ['CASE','CASE',sure,total(1),sure,'PASS'],['CASE',sure,'CASE',total(1),'PASS'],[sure,'CASE','CASE',total(1),'PASS'],['CASE','CASE',sure,total(1),'WATCH FAIL','PASS'],
+                ['CASE','WATCH FAIL','CASE',total(0),'PASS'],['CASE','CASE',sure,total(1),'PASS','WATCH FAIL'],['CASE','CASE',sure.replace('armed=True','armed=yes'),total(1),'PASS'],
+                ['CASE','CASE',sure.replace(' torn=False',''),total(1),'PASS'],['CASE','CASE','WATCH unknown',total(0),'PASS'],['CASE','CASE',sure,total(1).replace(' sure=1',''),'PASS']):
+        assert not reads(bad),bad
+    def written(made,blows,torn=False):
+        call='call=none' if made is None else 'call=%s done=%s error=%d order=%d-%d us=%d-%d'%made
+        crossed=not torn and made is not None and any(ok and e<made[4] and r>made[3] for e,r,_,_,ok in blows)
+        return '%s crossed=%s torn=%s blows=%d'%(call,crossed,torn,len(blows))+''.join(' %d-%d@%d-%d%s'%(e,r,x,y,'+' if ok else '-') for e,r,x,y,ok in blows)
+    top=10**12-1
+    for made in (None,('real',True,0,1,2,3,40),('real',False,5,2,5,0,top),('feigned',False,1359,10**9-1,10**9-1,top,top)):
+        for count in (0,1,4,8):
+            for torn in (False,True):
+                line=written(made,[(3,4,top,top,i%2==0) for i in range(count)],torn)
+                assert re.fullmatch(CALLS,line) and len('  child made --'+'a'*24+' '+line+' kept=LaunchFailure@80070005')<600,line
+                assert len('WATCH 999 gap=999999 armed=False entered=False code=-99 result=5 fault='+'A'*64+'@80131500 kept=LaunchFailure@80070005 resumes=1 '+line)<600,line
+    for bad in ('call=real done=True error=0 order=1-2 us=3-4 crossed=maybe torn=False blows=0','call=none crossed=False torn=False blows=1 1-2@3-4','call=none crossed=False torn=False blows=0 C:\\x',
+                'call=real crossed=True torn=False blows=0','call=none crossed=False blows=0','call=none crossed=False torn=False blows=9'+' 1-2@3-4+'*9):
+        assert not re.fullmatch(CALLS,bad),bad
     # The lease, and a host that says at any time that its user stopped it.
     watch=body(code,'static async Task Monitor(ContainedProcess tree,Door door) {','const int BeatMs=250;')
     ordered(watch,'CreateLinkedTokenSource(door.Cut);','timeout.CancelAfter(BeatMs+LeaseMs);','var hearing=link.Receive();','Task.Delay(BeatMs,door.Cut)',
@@ -197,7 +358,7 @@ def checks(f):
     ids=re.findall(r'Of\("(\w+)","[a-z-]+"',suite)
     assert len(ids)==len(set(ids))
     gone='18 19 20 37 38 39 51 53 54 55 56 57 58 59 80 R6 R7 R18 R19 R21 R22 R23 R24 R25 R26 R27 R28'.split()
-    assert set(ids)|set(gone)=={str(i) for i in range(1,84)}|{f'R{i}' for i in range(1,29)}|{f'S{i}' for i in range(1,19)} and not set(ids)&set(gone) and len(ids)==102
+    assert set(ids)|set(gone)=={str(i) for i in range(1,84)}|{f'R{i}' for i in range(1,29)}|{f'S{i}' for i in range(1,21)} and not set(ids)&set(gone) and len(ids)==104
     assert re.findall(r'new\("(\w+)",(\d+),',suite)==[('base','30000'),('host','60000'),('stop','75000'),('state','45000'),('pause','60000')]
     ordered(body(suite,'public static async Task<int> Tests() {','\n}'),'count++;','Say($"BEGIN {item.Id} {item.Name}");','catch (Exception caught) { error=caught; }','failed.Add(item.Id);',
             'if (failed.Count!=0) {','return 1;','Say($"PASS {count} supervisor cases");','return 0;')
@@ -213,8 +374,106 @@ def checks(f):
     assert 'Round.Peer(key,until,async (pipe,parent)=>{' in f['SupervisorCases.cs'].split('Task<int> Broker(')[1][:120]
     assert '[DllImport("kernel32.dll")] static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint id);' in f['SupervisorCases.cs']
     # What check10 showed: a request is two connections, and a run that fails for one reason must be clean otherwise.
-    ordered(body(f['SupervisorCases.cs'],'static async Task StopUnheard(long end) {','// A request after'),'if (heard++<2) {','while (Launches==launched)','throw new IOException("injected");',
-            'Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);')
+    # What owner-cage-1 showed: where the end falls in a launch is not left to the scheduler. Each point is held until the end is through.
+    cases60=f['SupervisorCases.cs']
+    unheard=body(cases60,'static async Task StopUnheard(long end) {','// A request after')
+    ordered(unheard,'foreach (string point in points) {','if (heard++<2) {','await lost.Task.WaitAsync(token);','injected=true;','throw new IOException("injected");','Check(result==5);','Broken(tree,point);','judged=true;',
+            'Break(plan,point,tree=>{','Check(!tree.Felled && tree.Attempts==0);','lost.SetResult();','while (!tree.Felled)',
+            'Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);','Check(injected && judged);','Kept(plan,point);',
+            'Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);')
+    # Every condition case 60 has on the mainline, as it is there, once, and on every pass of the loop.
+    for text in ('string folder=Store();','int launched=Launches,heard=0;','var plan=new Plan(()=>In(folder),"--rogue-plain",Math.Min(end,now+9000)) {',
+                 'if (heard++<2) { await pipe.WaitForConnectionAsync(token); return; }','throw new IOException("injected");',
+                 'Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);',
+                 'Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);'): assert unheard.count(text)==1,text
+    assert not re.search(r'\bcontinue\b|\bbreak\b|\breturn;|\bcatch\b|\btry\b|for \(|LaunchFailure',bare(unheard).replace('{ await pipe.WaitForConnectionAsync(token); return; }',''))
+    ordered(body(cases60,'const int Staged=1359, StagedResult=unchecked((int)0x8007054F);','// The listener fails.'),'{"before","inside","behind","suspended"};','if (point=="suspended") { plan.Suspended=act; return; }',
+            'if (point=="inside") return tree.Feign(Staged,()=>act(tree));','if (point!="behind") act(tree);','bool made=create();','if (point=="behind") { Check(made); act(tree); }','return made;',
+            'Check(tree.TreeEmpty && tree.ResumeCalls==0 && tree.Drains==1 && tree.Refusals==0 && tree.Felled);','Check(tree.Attempts==1 || point is "before" or "behind" && tree.Attempts==2);',
+            'if (point=="inside") Check(tree.Id==0 && !tree.HostExited);','if (point is "behind" or "suspended") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced);',
+            # In front of the creation the host is really made. A creation that fails there is not taken for this.
+            'if (point=="before") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced && tree.Attempts==2);',
+            'Check(known!=null && !tree.Torn && blows.Length==tree.Attempts && blows.All(blow=>blow.Accepted));','var made=known.GetValueOrDefault();','Check(made.Feigned==inside && made.Done==!inside && made.Error==(inside ? Staged : 0));',
+            '"before"=>first.Returned.Order<made.Before.Order,','"inside"=>first.Entered.Order>made.Before.Order && first.Returned.Order<made.After.Order,','_=>first.Entered.Order>made.After.Order',
+            'Check(tree.Crossed==inside);','static void Kept(Plan plan,string point) {',
+            'Check((plan.Fault is Coincided)==inside && plan.Fault is {InnerException:null} && (plan.Unmade!=null)==inside);',
+            'if (inside) Check(plan.Unmade is {Error:Staged,Crossed:true,HResult:StagedResult,InnerException:null});')
+    assert (0x80070000|1359)==0x8007054F and sum(f[name].count('.Feign(') for name in NAMES)==4
+    midway=body(kill,'static async Task Midway(long end) {','// S20. A record that cannot be written.')
+    ordered(midway,'foreach (string point in points) {','Check(result==0);','Broken(tree,point);','judged=true;','Break(plan,point,tree=>{',
+            '=="accepted/5000" && tree.Felled);','accepted=true;','==0 && judged && accepted);','Check(plan.Fault is OperationCanceledException && Launches==launched+1);',
+            'Kept(plan,point);','Wellformed(before,State(folder),true);','Check(Peek(folder)==Ledger.Reading.Settled);',
+            'foreach (string kind in new[]{"alone","refused","after","ahead"}) {','bool stop=kind!="alone",clean=kind is "after" or "ahead";','Denials=kind=="refused" ? 1 : 0,',
+            'Check(tree.Attempts==0 && (tree.Made==null)==(kind!="ahead"));',
+            '=="accepted/5000" && tree.Attempts==1 && tree.Refusals==(clean ? 0 : 1) && tree.Felled==clean);','if (kind=="after") Demand();',
+            'bool made=tree.Feign(Staged,kind=="refused" ? (Action)Demand : null);','if (kind=="ahead") Demand();','tried=true;','return made;',
+            'Check(result==(stop ? 0 : 5) && tree.TreeEmpty && tree.Id==0 && tree.Felled==clean);',
+            'Check(tree.Attempts==(stop ? 1 : 0) && tree.Refusals==(clean ? 0 : tree.Attempts) && tree.Blows.Length==tree.Attempts);',
+            'Check(!tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});\n                    judged=true;','==(clean ? 0 : 5) && judged && tried);',
+            'Check(plan.Fault is LaunchFailure && Launches==launched+1 && Peek(folder)==(clean ? Ledger.Reading.Settled : Ledger.Reading.Open));',
+            'Check(ReferenceEquals(plan.Fault,plan.Unmade) && plan.Unmade is {Error:Staged,Crossed:false,HResult:StagedResult,InnerException:null});')
+    # S20, for what owner-cage-3 got wrong. A record that cannot be written: the refusal counts and the empty job is no clean end, half a
+    # record is evidence of nothing, a process that was really created is held by its handle, and more terminations than slots are all counted.
+    torn=body(kill,'static async Task Unwritten(long end) {','// Not a case: the watch.')
+    ordered(torn,'Denials=1,','Flaw=kind=>{ if (kind=="blow") { flaws++; throw new OutOfMemoryException(); } },','bool made=tree.Feign(Staged,()=>{','Check(tree.Attempts==0 && !tree.Torn);',
+            '=="accepted/5000" && tree.Attempts==1 && tree.Refusals==1 && !tree.Felled);','Check(result==0 && tree.TreeEmpty && tree.Id==0 && !tree.Felled);',
+            'Check(tree.Attempts==1 && tree.Refusals==1 && tree.Torn && tree.Blows.Length==0 && !tree.Crossed);','Check(tree.Made is {Done:false,Error:Staged,Feigned:true});',
+            '==5 && judged && tried && flaws==1);','Check(plan.Fault is LaunchFailure && ReferenceEquals(plan.Fault,plan.Unmade) && Launches==launched+1);',
+            'Wellformed(before,State(folder),false,true);','Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);',
+            'Flaw=kind=>{ if (kind=="blow") throw new OutOfMemoryException(); },','=="accepted/5000" && tree.Attempts==1 && tree.Refusals==0 && tree.Felled));',
+            'Check(result==0 && tree.TreeEmpty && tree.Id==0 && tree.Felled && tree.Attempts==1 && tree.Refusals==0);',
+            'Check(tree.Torn && tree.Blows.Length==0 && !tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});','==0 && judged && tried);',
+            'Wellformed(before,State(folder),true);','Check(Peek(folder)==Ledger.Reading.Settled);',
+            'Flaw=_=>{ flaws++; throw new OutOfMemoryException(); },','Check(tree.LiveTree(1) && tree.Id!=0 && !tree.HostExited && tree.Made==null && tree.Torn && tree.Attempts==0);','held=true;',
+            'Check(await Ask("stop")=="accepted/5000");','Check(result==0 && tree.TreeEmpty && tree.HostExited && tree.Total()==1 && tree.Ended==ContainedProcess.Forced);',
+            'Check(tree.Attempts==1 && tree.Refusals==0 && tree.ResumeCalls==1 && tree.Felled);','Check(tree.Torn && tree.Made==null && tree.Blows.Length==0 && !tree.Crossed);',
+            '==0 && judged && held && flaws==2);','Check(plan.Unmade==null && Launches==launched+1);',
+            'using var tree=await Launch("--tree-stall",Math.Min(end,now+5000));','Check(tree.Made is {Done:true,Error:0,Feigned:false} && !tree.Torn && tree.Blows.Length==0);','tree.Denials=99;',
+            'for (int i=1;i<=9;i++) Check(!tree.Strike() && tree.Attempts==i && tree.Refusals==i && tree.Torn==(i==9) && tree.Blows.Length==Math.Min(i,8));',
+            'Check(tree.LiveTree(1) && !tree.Felled && tree.Blows.All(blow=>!blow.Accepted));','tree.Denials=0;',
+            'Check(tree.Strike() && tree.Felled && tree.Attempts==10 && tree.Refusals==9 && tree.Blows.Length==8 && tree.Torn && !tree.Crossed);',
+            'Check(await tree.Drain(now+2000) && tree.TreeEmpty && tree.Ended==ContainedProcess.Forced && tree.Attempts==10);')
+    assert torn.count('Check(plan.Fault is LaunchFailure && ReferenceEquals(plan.Fault,plan.Unmade) && Launches==launched+1);')==2 and torn.count('judged=true;')==3
+    assert torn.count('Check(plan.Unmade is {Error:Staged,Crossed:false,HResult:StagedResult,InnerException:null});')==2 and torn.count('Wellformed(')==3
+    assert not re.search(r'\bcontinue\b|\bbreak\b|\breturn;|\bcatch\b|\btry\b',bare(torn)) and 'Of("S20","records-fail",Unwritten)' in suite
+    # The watch: real creations only, under a host that never stops anything itself, in a time of its own behind the groups. A round says
+    # whether the listener was made to fail and whether the launch came to the creation. Only then is it judged, and then it is required.
+    common=f['SupervisorCases.cs']
+    assert '"--rogue-leftover" or "--rogue-deaf" or "--rogue-still" or "--rogue-mute" or' in common and 'if (round==3 && role is not ("--rogue-deaf" or "--rogue-still")) {' in common
+    assert sum(bare(f[name]).count('"--rogue-still"') for name in NAMES)==3 and kill.count('"--rogue-still"')==1
+    meet=body(kill,'static async Task<Seen> Meet(int round,long end) {','\n    }\n}')
+    ordered(meet,'gap=gaps[round%gaps.Length];','bool injected=false,entered=false,crossed=false,unmade=false;','string? told=null;','var lost=new TaskCompletionSource();','var near=new ManualResetEventSlim();',
+            'var plan=new Plan(()=>In(folder),"--rogue-still",Math.Min(end,now+LaunchMs)) {','if (heard++<2) {','await lost.Task.WaitAsync(token);','injected=true;',
+            'throw new IOException("injected");','entered=true;','near.Set();','return make();',
+            'told=$"result={result} fault={Told(plan.Fault)} kept={Told(plan.Unmade)} resumes={tree.ResumeCalls} {tree.Calls()}";','crossed=tree.Crossed;','unmade=tree.Made is {Done:false};',
+            'try {\n                if (near.Wait(LaunchMs)) {','long until=Stopwatch.GetTimestamp()+gap*Stopwatch.Frequency/1000000;','while (Stopwatch.GetTimestamp()<until) Thread.SpinWait(20);',
+            '}\n                lost.TrySetResult();\n            } catch { }','{IsBackground=true};','loose.Start();','int code=-1;','try { code=await Run(plan); }','catch { broken=true; }',
+            'near.Set();\n        bool joined=loose.Join(JoinMs);','if (joined) near.Dispose();','bool sure=injected && entered,held=true;','if (sure) {',
+            'try { held=!broken && code==5 && Launches==launched+1 && told!=null && Peek(folder)==Ledger.Reading.Open; }','catch { held=false; }',
+            'return new($"WATCH {round} gap={gap} armed={injected} entered={entered} code={code} {told ?? "unjudged"}",','sure,held,joined,sure && crossed,sure && unmade);')
+    assert not re.search(r'Feign|Denials|Tally|Suspended|Thaw|\bFlaw\b|\bCheck\(|using var|\.Join\(\)|\.Wait\(\)|rogue-plain',meet) and meet.count('injected=')==2 and meet.count('entered=')==3 and meet.count('entered=true;')==1 and meet.count('held=')==3
+    assert meet.count('.Join(')==1 and meet.count('.Wait(')==1 and meet.count('Dispose()')==1
+    assert 'static readonly int[] gaps={0,200,500,1000,1500,2000,3000,4000,6000,8000,12000,16000};' in kill
+    assert 'sealed record Seen(string Line,bool Sure,bool Held,bool Joined,bool Crossed,bool Unmade);' in kill and 'const int LaunchMs=1000,JoinMs=1000;' in kill
+    look=body(suite,'static async Task<bool> Lookout() {','public static async Task<int> Tests() {')
+    ordered(look,'long begun=now,end=begun+WatchMs;','notes.Clear();','work=Task.Run(async()=>{','for (int turn=0;turn<2*gaps.Length && now<=end-RoundMs;turn++) {','var seen=await Meet(turn,end);',
+            'lock (said) {','if (closed) return;','Say(roundShape.IsMatch(seen.Line) ? seen.Line : "WATCH unknown");','rounds++;','if (seen.Sure) sure++;',
+            'if (seen.Crossed) crossed++;','if (seen.Unmade) unmade++;','if (seen.Crossed && seen.Unmade) both++;','Check(seen.Held);','Check(seen.Joined);',
+            'await work.WaitAsync(TimeSpan.FromMilliseconds(WatchMs));','Check(now<end);',
+            'catch (Exception caught) { error=caught; }','lock (said) {\n            closed=true;','{(both!=0 ? "observed" : "unobserved")} {now-begun} of {WatchMs} ms");','if (error!=null) {','Say("WATCH FAIL");','Explain(error);',
+            'if (work is {IsCompleted:true}) Sweep();','return error==null;')
+    assert re.findall(r'\breturn ([^;]+);',look)==['error==null'] and re.findall(r'Check\(([^;]*)\);',look)==['seen.Held','seen.Joined','now<end'] and look.count('Sweep()')==1 and look.count('Say(')==3
+    # A round is begun only while a whole one fits, at its worst: to the creation, the longest gap, the one end, the door, the thread.
+    assert 'const int WatchMs=12000,RoundMs=LaunchMs+16+StopMs+ShutMs+JoinMs+84;' in suite and 'internal const int StopMs=5000;' in halt and 'const int ShutMs=2000;' in halt
+    assert max(int(x) for x in re.search(r'gaps=\{([\d,]+)\}',kill).group(1).split(','))==16000 and 1000+16+5000+2000+1000+84==9100<12000
+    # The other way a round can go, a pause that is not answered: two requests at their limit, and the door.
+    assert 'using var budget=new CancellationTokenSource(2500);' in common and 2*2500+2000+1000<=9100
+    ordered(body(suite,'public static async Task<int> Tests() {','\n}'),'Say($"GROUP {group.Name} {now-begun} of {group.Budget} ms");','Say($"TOTAL {now-all} ms");','Say($"LAG drains=','bool watched=await Lookout();',
+            'if (failed.Count!=0) {','return 1;','if (!watched) return 1;','Say($"PASS {count} supervisor cases");','return 0;')
+    # Five groups as they were, the watch behind them, and all of it inside the one limit of the runner.
+    assert sum(int(budget) for _,budget in re.findall(r'new\("(\w+)",(\d+),',suite))+12000==282000<300000 and 300000-282000==18000 and '::Run($token,$Folder,$block,300000,' in runner
+    # No case waits for a launch by polling its counter.
+    assert not re.search(r'while \([^)]*\bLaunches\b',''.join(f[name] for name in NAMES[8:]))
     ordered(body(f['SupervisorCases.cs'],'static async Task Lying(long end) {','// What the observer'),'Check(result==0 && tree.TreeEmpty && tree.Ended==ContainedProcess.Forced && tree.Refusals==0 && !fired);','judged=true;','Check(fired && judged==(stage>1) &&')
     ordered(body(f['SupervisorCases.cs'],'static async Task Rechecked(long end) {','// For tests that then'),'Check(tree.TreeEmpty && tree.Ended==ContainedProcess.Forced);','judged=true;','Check(await Run(plan)==5 && judged);')
     race,common,again=f['RaceCases.cs'],f['SupervisorCases.cs'],f['RepairCases.cs']
@@ -271,6 +530,192 @@ attacks=[
     (S,'bool none=Left()==0;','bool none=true;'),
     (S,'if (!none && !Struck) {','if (none && !Struck) {'),
     (C,'if (heard++<2) {','if (heard++==0) {'),
+    (S,'blows[i].Accepted && blows[i].Entered.Order<made.After.Order','blows[i].Entered.Order<made.After.Order'),
+    (S,' && blows[i].Returned.Order>made.Before.Order',''),
+    (S,'blows[i].Entered.Order<made.After.Order && ',''),
+    (S,'for (int i=0;i<noted;i++)\n','if (felled) return true;\n                for (int i=0;i<noted;i++)\n'),
+    (S,'if (torn || !tried) return false;','if (!tried) return false;'),
+    (S,'if (torn || !tried) return false;','if (torn) return false;'),
+    (S,'if (torn || !tried) return false;\n',''),
+    (S,'            lock (arbitration) {\n                if (torn || !tried) return false;','            {\n                if (torn || !tried) return false;'),
+    (S,'if (door!=null && error.Crossed) throw new Coincided();','if (door!=null && tree.Felled) throw new Coincided();'),
+    (S,'if (door!=null && error.Crossed) throw new Coincided();','if (door is {Cut.IsCancellationRequested:true} && tree.Crossed) throw new Coincided();'),
+    (S,'if (door!=null && error.Crossed) throw new Coincided();','if (door!=null && error.Error==5) throw new Coincided();'),
+    (S,'if (door!=null && error.Crossed) throw new Coincided();','if (door!=null) throw new Coincided();'),
+    (S,'catch (LaunchFailure error) {','catch (LaunchFailure error) when (door is {Cut.IsCancellationRequested:true} && tree.Felled) {'),
+    (S,'if (plan!=null) plan.Unmade=error;',''),
+    (S,'throw new Coincided();','throw new OperationCanceledException("Ended while being created",error) {HResult=error.HResult};'),
+    (S,'sealed class Coincided : OperationCanceledException { }','sealed class Coincided : Exception { }'),
+    (S,'felled=true;\n                    struck|=met;\n                    Jot(entered,true);','Jot(entered,true);\n                    felled=true;\n                    struck|=met;'),
+    (S,'struck|=met;\n                    Jot(entered,true);','Jot(entered,true);\n                    struck|=met;'),
+    (S,'Refusals++;\n            Jot(entered,false);','Jot(entered,false);\n            Refusals++;'),
+    (S,'Refusals++;\n            Jot(entered,false);','try { Jot(entered,false); } finally { Refusals++; }'),
+    (S,'felled=true;\n                    struck|=met;\n                    Jot(entered,true);','blows[noted++]=new(entered,Stamp(),true);\n                    felled=true;\n                    struck|=met;'),
+    (S,'var returned=Stamp();\n            if (noted<Slots) blows[noted++]=new(entered,returned,accepted);','if (noted<Slots) blows[noted++]=new(entered,entered,accepted);'),
+    (S,'                    Jot(entered,true);\n',''),
+    (S,'            Jot(entered,false);\n',''),
+    (S,'        try {\n            Flaw?.Invoke("blow");','        {\n            Flaw?.Invoke("blow");'),
+    (S,'        try {\n            Flaw?.Invoke("creation");','        {\n            Flaw?.Invoke("creation");'),
+    (S,'            else torn=true;\n        } catch { torn=true; }','        } catch { torn=true; }'),
+    (S,'            else torn=true;\n        } catch { torn=true; }','            else torn=true;\n        } catch { }'),
+    (S,'                tried=true;\n            }\n        } catch { torn=true; }','                tried=true;\n            }\n        } catch { throw; }'),
+    (S,'if (noted<Slots) blows[noted++]=','blows[noted++%Slots]='),
+    (S,'readonly Blow[] blows=new Blow[Slots];','readonly List<Blow> blows=new();'),
+    (S,'internal readonly record struct Blow(','internal sealed record Blow('),
+    (S,'internal readonly record struct Creation(','internal sealed record Creation('),
+    (S,'const int Slots=8;','const int Slots=64;'),
+    (S,'            Flaw?.Invoke("blow");\n',''),
+    (S,'            Flaw?.Invoke("creation");\n',''),
+    (S,'{Denials=plan.Denials,Flaw=plan.Flaw}','{Denials=plan.Denials}'),
+    (S,'internal bool Torn { get { lock (arbitration) return torn; } }','internal bool Torn => false;'),
+    (S,'int result=!gone ? Unknown : stopped ? 0','int result=!gone || tree.Torn ? Unknown : stopped ? 0'),
+    (S,'return tree.Cleared && tree.Drains==1','return !tree.Torn && tree.Cleared && tree.Drains==1'),
+    (S,'var entered=Stamp();\n            try {','try {'),
+    (S,'new(Interlocked.Increment(ref order),Stopwatch.GetTimestamp())','new(order++,Stopwatch.GetTimestamp())'),
+    (S,'during?.Invoke();\n        Wrote(before,false,error,true);','Wrote(before,false,error,true);\n        during?.Invoke();'),
+    (S,'Wrote(before,false,error,true);','Wrote(before,false,Marshal.GetLastWin32Error(),true);'),
+    (S,'make=>plan.Create(tree,make)','make=>make()'),
+    (S,'try { Note($"made {plan.Mode} {tree.Calls()} kept={Told(plan.Unmade)}"); } catch { }',''),
+    (S,'try { Note($"made {plan.Mode} {tree.Calls()} kept={Told(plan.Unmade)}"); } catch { }','Note($"made {plan.Mode} {tree.Calls()} kept={Told(plan.Unmade)}");'),
+    (S,'crossed={Crossed} torn={Torn} blows=','crossed={Crossed} blows='),
+    (S,'int result=!gone ? Unknown : stopped ? 0','int result=!gone || plan.Unmade!=null ? Unknown : stopped ? 0'),
+    (S,'return tree.Cleared && tree.Drains==1','return !tree.Crossed && tree.Cleared && tree.Drains==1'),
+    (J,'} else native=Marshal.GetLastWin32Error();','}'),
+    (J,'Wrote(before,done,done ? 0 : native,false);','Wrote(Stamp(),done,done ? 0 : native,false);'),
+    (J,'                Wrote(before,done,done ? 0 : native,false);\n',''),
+    (J,'                if (done) {\n                    Marshal.InitHandle(host','                Wrote(before,done,0,false);\n                if (done) {\n                    Marshal.InitHandle(host'),
+    (J,'bool done=CreateProcessW(exe,command,0,0,Heir!=null,Suspended|','Wrote(before,true,0,false);\n                bool done=CreateProcessW(exe,command,0,0,Heir!=null,Suspended|'),
+    (J,'Marshal.InitHandle(host,created.Process);\n                    process=host;','process=new SafeProcessHandle(created.Process,true);'),
+    (J,'var host=new SafeProcessHandle();','SafeProcessHandle? host=null;'),
+    (J,'                    process=host;\n',''),
+    (J,'                    Marshal.InitHandle(thread,created.Thread);\n',''),
+    (J,'process=host;\n                    Marshal.InitHandle(thread,created.Thread);\n                } else','Marshal.InitHandle(thread,created.Thread);\n                } else'),
+    (J,'using var thread=new SafeFileHandle();','var thread=new SafeFileHandle();'),
+    (J,'            if (process==null) {\n                host.Dispose();\n                throw new Rejected(Failure.Unproven);\n            }\n','            process??=host;\n'),
+    (J,'var before=Stamp();\n                bool done=CreateProcessW(','bool done=CreateProcessW('),
+    (J,'throw new LaunchFailure(error,Crossed);','throw new LaunchFailure(error,Felled);'),
+    (J,'int error=native;','int error=Marshal.GetLastWin32Error();'),
+    (J,'if (!(create==null ? Make() : create(Make)))','if (!Make())'),
+    (J,'Require(create==null || outer);',''),
+    (J,'[DllImport(Kernel,SetLastError=true,','[DllImport(Kernel,'),
+    (J,'HResult=error<0 ? unchecked((int)0x80004005) : unchecked((int)(0x80070000u|((uint)error&0xFFFF)));','HResult=Marshal.GetHRForLastWin32Error();'),
+    (C,'plan.Fault is OperationCanceledException && Launches==launched+1','plan.Fault is OperationCanceledException or LaunchFailure && Launches==launched+1'),
+    (C,'Check(await Run(plan)==5 && plan.Fault is OperationCanceledException && Launches==launched+1);','Check(await Run(plan)==5 && Launches==launched+1);'),
+    (C,'Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);\n        }\n    }\n    // A request after','}\n    }\n    // A request after'),
+    (C,'await lost.Task.WaitAsync(token);','while (Launches==launched) await Task.Delay(1,token);'),
+    (C,'while (!tree.Felled) { Check(now<limit); Thread.Sleep(1); }',''),
+    (C,'{"before","inside","behind","suspended"}','{"before","behind","suspended"}'),
+    (C,'if (point=="inside") return tree.Feign(Staged,()=>act(tree));','if (point=="inside") { act(tree); return false; }'),
+    (C,'if (point=="inside") return tree.Feign(Staged,()=>act(tree));','if (point=="inside") { act(tree); return tree.Feign(Staged); }'),
+    (C,'Check(injected && judged);',''),
+    (C,'            Kept(plan,point);\n            Check(Peek(folder)==Ledger.Reading.Open','            Check(Peek(folder)==Ledger.Reading.Open'),
+    (C,'tree.Drains==1 && tree.Refusals==0 && tree.Felled);','tree.Drains==1);'),
+    (C,'if (point=="before") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced && tree.Attempts==2);',''),
+    (C,'if (point=="before") Check(tree.Id!=0 && tree.Ended==ContainedProcess.Forced && tree.Attempts==2);','if (point=="before") Check(tree.Id!=0 || tree.Attempts==1);'),
+    (C,'Check(made.Feigned==inside && made.Done==!inside && made.Error==(inside ? Staged : 0));',''),
+    (C,'Check(known!=null && !tree.Torn && ','Check(known!=null && '),
+    (C,'role is not ("--rogue-deaf" or "--rogue-still")','role!="--rogue-deaf"'),
+    (C,'"--rogue-deaf" or "--rogue-still" or "--rogue-mute"','"--rogue-deaf" or "--rogue-mute"'),
+    (C,'"before"=>first.Returned.Order<made.Before.Order,','"before"=>true,'),
+    (C,'"inside"=>first.Entered.Order>made.Before.Order && first.Returned.Order<made.After.Order,','"inside"=>true,'),
+    (C,'Check(tree.Crossed==inside);',''),
+    (C,'(plan.Fault is Coincided)==inside && ',''),
+    (C,' && (plan.Unmade!=null)==inside);',');'),
+    (C,'if (inside) Check(plan.Unmade is {Error:Staged,Crossed:true,HResult:StagedResult,InnerException:null});',''),
+    (K,'plan.Fault is LaunchFailure && ',''),
+    (K,'plan.Fault is OperationCanceledException && ',''),
+    (K,'Denials=kind=="refused" ? 1 : 0,',''),
+    (K,'new[]{"alone","refused","after","ahead"}','new[]{"alone","refused"}'),
+    (K,'if (kind=="after") Demand();',''),
+    (K,'if (kind=="ahead") Demand();',''),
+    (K,'kind=="refused" ? (Action)Demand : null','null'),
+    (K,'Check(!tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});',''),
+    (K,'Check(ReferenceEquals(plan.Fault,plan.Unmade) && plan.Unmade is {Error:Staged,Crossed:false,HResult:StagedResult,InnerException:null});',''),
+    (K,'            Kept(plan,point);\n            Wellformed(','            Wellformed('),
+    (K,'Wellformed(before,State(folder),true);\n            Check(Peek(folder)==Ledger.Reading.Settled);\n        }\n        // The controls.','}\n        // The controls.'),
+    (K,'try { held=!broken && code==5 && Launches==launched+1 && told!=null && Peek(folder)==Ledger.Reading.Open; }','try { held=true; }'),
+    (K,'held=!broken && code==5 && ','held=!broken && '),
+    (K,' && Launches==launched+1 && told!=null && Peek(',' && told!=null && Peek('),
+    (K,' && told!=null && Peek(folder)==Ledger.Reading.Open; }',' && told!=null; }'),
+    (K,'catch { held=false; }','catch { }'),
+    (K,'bool sure=injected && entered,held=true;','bool sure=true,held=true;'),
+    (K,'bool sure=injected && entered,held=true;','bool sure=injected,held=true;'),
+    (K,'bool sure=injected && entered,held=true;','bool sure=entered,held=true;'),
+    (K,'bool sure=injected && entered,held=true;','bool sure=false,held=true;'),
+    (K,'                entered=true;\n                near.Set();','                near.Set();'),
+    (K,'                entered=true;\n                near.Set();\n                return make();','                near.Set();\n                bool done=make();\n                entered=true;\n                return done;'),
+    (K,'                injected=true;\n',''),
+    (K,'"--rogue-still",Math.Min(end,now+LaunchMs)','"--rogue-plain",Math.Min(end,now+LaunchMs)'),
+    (K,'"--rogue-still",Math.Min(end,now+LaunchMs)','"--rogue-still",Math.Min(end,now+9000)'),
+    (K,'bool joined=loose.Join(JoinMs);','loose.Join();\n        bool joined=true;'),
+    (K,'if (joined) near.Dispose();','near.Dispose();'),
+    (K,'if (near.Wait(LaunchMs)) {','if (near.Wait(10000)) {'),
+    (K,'                }\n                lost.TrySetResult();\n            } catch { }','                    lost.TrySetResult();\n                }\n            } catch { }'),
+    (K,'const int LaunchMs=1000,JoinMs=1000;','const int LaunchMs=1000,JoinMs=10000;'),
+    (K,'const int LaunchMs=1000,JoinMs=1000;','const int LaunchMs=9000,JoinMs=1000;'),
+    (K,'sure,held,joined,sure && crossed,sure && unmade);','sure,held,joined,crossed,unmade);'),
+    (K,'catch { broken=true; }','catch { }'),
+    (K,'                Denials=1,\n                Flaw=kind=>','                Flaw=kind=>'),
+    (K,'Flaw=kind=>{ if (kind=="blow") { flaws++; throw new OutOfMemoryException(); } },','Flaw=kind=>{ if (kind=="blow") flaws++; },'),
+    (K,'==5 && judged && tried && flaws==1);','==5 && judged && tried);'),
+    (K,'==5 && judged && tried && flaws==1);','>=0 && judged && tried && flaws==1);'),
+    (K,'Check(tree.Attempts==1 && tree.Refusals==1 && tree.Torn && tree.Blows.Length==0 && !tree.Crossed);',''),
+    (K,'tree.Attempts==1 && tree.Refusals==1 && !tree.Felled);','tree.Attempts==1);'),
+    (K,'            Wellformed(before,State(folder),false,true);\n            Check(Peek(folder)==Ledger.Reading.Open && Reopen(folder)==Ledger.Reading.Open);\n',''),
+    (K,'Flaw=kind=>{ if (kind=="blow") throw new OutOfMemoryException(); },',''),
+    (K,'Check(tree.Torn && tree.Blows.Length==0 && !tree.Crossed && tree.Made is {Done:false,Error:Staged,Feigned:true});',''),
+    (K,'Flaw=_=>{ flaws++; throw new OutOfMemoryException(); },','Flaw=_=>flaws++,'),
+    (K,'Check(tree.LiveTree(1) && tree.Id!=0 && !tree.HostExited && tree.Made==null && tree.Torn && tree.Attempts==0);',''),
+    (K,'Check(result==0 && tree.TreeEmpty && tree.HostExited && tree.Total()==1 && tree.Ended==ContainedProcess.Forced);','Check(result==0 && tree.TreeEmpty);'),
+    (K,'Check(tree.Torn && tree.Made==null && tree.Blows.Length==0 && !tree.Crossed);',''),
+    (K,'==0 && judged && held && flaws==2);','==0 && judged && flaws==2);'),
+    (K,'for (int i=1;i<=9;i++) Check(','for (int i=1;i<=8;i++) Check('),
+    (K,'tree.Refusals==9 && tree.Blows.Length==8 && tree.Torn && !tree.Crossed);','tree.Refusals==9);'),
+    (K,'Check(await tree.Drain(now+2000) && tree.TreeEmpty && tree.Ended==ContainedProcess.Forced && tree.Attempts==10);',''),
+    (U,'Check(seen.Held);','Check(seen.Held && seen.Crossed && seen.Unmade);'),
+    (U,'                    Check(seen.Held);\n',''),
+    (U,'                    Check(seen.Joined);\n',''),
+    (K,'near.Set();\n                return make();','near.Set();\n                return tree.Feign(5);'),
+    (K,'while (Stopwatch.GetTimestamp()<until) Thread.SpinWait(20);',''),
+    (K,'var lost=new TaskCompletionSource();\n        var near','var lost=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);\n        var near'),
+    (K,'var near=new ManualResetEventSlim();','using var near=new ManualResetEventSlim();'),
+    (U,'            Of("S19","stop-around-creation",Midway),\n',''),
+    (U,',\n            Of("S20","records-fail",Unwritten)',''),
+    (U,'if (!watched) return 1;',''),
+    (U,'bool watched=await Lookout();','bool watched=true;'),
+    (U,'return error==null;','return error==null && both!=0;'),
+    (U,'return error==null;','return true;'),
+    (U,'{(both!=0 ? "observed" : "unobserved")}','observed'),
+    (U,'const int WatchMs=12000,RoundMs=','const int WatchMs=120000,RoundMs='),
+    (U,'RoundMs=LaunchMs+16+StopMs+ShutMs+JoinMs+84;','RoundMs=WatchMs/2;'),
+    (U,'RoundMs=LaunchMs+16+StopMs+ShutMs+JoinMs+84;','RoundMs=LaunchMs+16+StopMs+ShutMs+84;'),
+    (U,' && now<=end-RoundMs;turn++',';turn++'),
+    (U,' && now<=end-RoundMs;turn++',' && now<begun+WatchMs/2;turn++'),
+    (U,'Say(roundShape.IsMatch(seen.Line) ? seen.Line : "WATCH unknown");','Say(seen.Line);'),
+    (U,'await work.WaitAsync(TimeSpan.FromMilliseconds(WatchMs));\n            Check(now<end);','await work;'),
+    (U,'if (work is {IsCompleted:true}) Sweep();','Sweep();'),
+    (U,'                        if (closed) return;\n',''),
+    (U,'            closed=true;\n',''),
+    (U,'                        if (seen.Sure) sure++;\n',''),
+    (U,'armed=(True|False) entered=(True|False)','armed=.* entered=.*'),
+    (U,' sure={sure} crossed=',' crossed='),
+    (U,'            Say("WATCH FAIL");\n            Explain(error);','            Say("WATCH FAIL");'),
+    (U,'+calls+@" kept=(none|LaunchFailure@[0-9A-F]{8}))\\z");','+calls+@" kept=.*)\\z");'),
+    (RUNNER,'[+-]){0,8}";','[+-]){0,80}";'),
+    (RUNNER,'Kept="(?:none|LaunchFailure@[0-9A-F]{8})";','Kept=".*";'),
+    (RUNNER,'            Whole("CRASH")\n','            Whole("WATCH .*"),\n            Whole("CRASH")\n'),
+    (RUNNER,'            if (line=="WATCH FAIL") WatchFailed=true;\n',''),
+    (RUNNER,' && !Cut && Watched;',' && !Cut;'),
+    (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums==1 && counted;'),
+    (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums>=1 && counted && !WatchFailed;'),
+    (RUNNER,'public bool Watched => Sums==1 && counted && !WatchFailed;','public bool Watched => Sums==1 && !WatchFailed;'),
+    (RUNNER,'if (++Sums!=1 || match.Groups[1].Value!=Rounds.ToString()) { Wrong(); return true; }','if (++Sums!=1) { Wrong(); return true; }'),
+    (RUNNER,'if (ended!=cases.Length || passed) { Wrong(); return true; }','if (passed) { Wrong(); return true; }'),
+    (RUNNER,'            if (Sums!=0) { Wrong(); return true; }\n',''),
+    (RUNNER,'if (!match.Success && line!="WATCH unknown") return false;','if (!match.Success && line!="WATCH unknown") { Print(line); return true; }'),
+    (RUNNER,"    if ($result.Story.WatchFailed) { 'the watch failed' }\n",''),
+    (RUNNER,'" torn="+Yes+',''),
+    (RUNNER,'sum=Whole("WATCH rounds=([0-9]{1,3}) of','sum=Whole("WATCH rounds=([0-9]{1,3})(?: .*)? of'),
     (C,'judged==(stage>1) && ',''),
     (C,'Check(tree.TreeEmpty && tree.Ended==ContainedProcess.Forced);',''),
     (S,'if (Environment.TickCount64>=until) return false;','if (Environment.TickCount64>=until) return true;'),
@@ -670,5 +1115,44 @@ def clears(flaw=''):
 print('Clear against its deadline:',clears(),'positions passed')
 for flaw in ('entry-only','sealed-unchecked','no-takeback','no-permit'):
     try: clears(flaw)
+    except AssertionError: continue
+    raise AssertionError(flaw)
+
+# A failed creation against the terminations of its job, for every order of the
+# moments. The creation is one span from B to A. Each termination is one span
+# from E to R, and two of them never overlap, as one lock holds them. "told"
+# mirrors ContainedProcess.Crossed. What must hold is said without it: an end
+# only when an accepted termination was neither over before the creation began
+# nor begun after it was over. The named orders are those of cases 60 and S19.
+# A record with a hole in it says nothing, whatever is left of it (S20).
+def creations(flaw=''):
+    seen=0
+    def told(at,blows,torn=False):
+        return (not torn or flaw=='torn') and any((ok or flaw=='refused') and (e<at['A'] or flaw in ('behind','felled')) and (r>at['B'] or flaw in ('before','felled')) for e,r,ok in blows)
+    for count in range(4):
+        marks=['B','A']+[x+str(i) for i in range(count) for x in 'ER']
+        for order in itertools.permutations(marks):
+            at={mark:i for i,mark in enumerate(order)}
+            if at['B']>at['A'] or any(at['E%d'%i]>at['R%d'%i] for i in range(count)) or any(at['R%d'%i]>at['E%d'%(i+1)] for i in range(count-1)): continue
+            for accepted in itertools.product((False,True),repeat=count):
+                blows=[(at['E%d'%i],at['R%d'%i],accepted[i]) for i in range(count)]
+                apart=all(not ok or r<at['B'] or e>at['A'] for e,r,ok in blows)
+                assert told(at,blows)==(not apart),(order,accepted)
+                # Torn: the whole record, and any part of it that is left.
+                for kept in range(count+1): assert not told(at,blows[:kept],True) and not told(at,blows[kept:],True),(order,accepted)
+                seen+=1
+    named={'alone':('BA',[]),'before':('ERBA',[True]),'inside':('BERA',[True]),'behind':('BAER',[True]),'refused':('BERA',[False]),
+           'after':('ERBA',[True]),'ahead':('BAER',[True]),'before-twice':('ERBAER',[True,True]),'refused-then-met':('BERAER',[False,True])}
+    for name,(order,accepted) in named.items():
+        at,blows,e={},[],None
+        for i,mark in enumerate(order):
+            if mark in 'BA': at[mark]=i
+            elif mark=='E': e=i
+            else: blows.append((e,i,accepted[len(blows)]))
+        assert told(at,blows)==(name=='inside'),name
+    return seen
+print('Creation against terminations:',creations(),'orders passed')
+for flaw in ('felled','refused','before','behind','torn'):
+    try: creations(flaw)
     except AssertionError: continue
     raise AssertionError(flaw)

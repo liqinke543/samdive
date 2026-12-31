@@ -264,7 +264,7 @@ assert check.index('CrossCheck lifecycle FAILED')<check.index('CrossApp/supervis
 assert check.index('CrossApp/supervise.ps1')<check.index('$supervisorOK = $true')<check.index("if (!$supervisorOK) { throw 'Supervisor suite failure' }")
 assert "if ($admin) { throw" in runner and '::Run($token,$Folder,$block,300000,[string[]]$cases,$PSScriptRoot)' in runner
 assert 'catch { Write-Output "Supervisor cases FAILED" }' in check and 'Exception.Message' not in check[check.index('CrossApp/supervise.ps1'):]
-gates=['$result.Late','$result.Code -ne 0','$result.ErrorBytes -ne 0','$result.Unread','$result.Left -ne 0','!$result.Story.Clean']
+gates=['$result.Late','$result.Code -ne 0','$result.ErrorBytes -ne 0','$result.Unread','$result.Left -ne 0','!$result.Story.Clean','$result.Story.WatchFailed','!$result.Story.Watched']
 def runs(text):
     order=lambda *parts:[text.index(x) for x in parts]==sorted(text.index(x) for x in parts)
     for gate in gates: assert text.count('    if ('+gate+") { '")==1,gate
@@ -274,24 +274,28 @@ def runs(text):
                  'result.Left=Counts(job).Active;','TerminateJobObject(job,91)','read=Task.WaitAll(readers,5000);','result.Unread=!read;')
     assert text.count('result.Late=')==text.count('result.Left=')==text.count('Counts(job).Active;')==1 and 'grace' not in text
     # Every case once, in order, and nothing behind the count.
-    assert 'passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut;' in text
+    assert 'passed && begun==cases.Length && ended==cases.Length && Failed==0 && Foreign==0 && Disordered==0 && !Cut && Watched;' in text
+    # The watch behind the cases: a failure of it is kept by itself, and it is summed up once.
+    assert 'public bool Watched => Sums==1 && counted && !WatchFailed;' in text and text.count('WatchFailed=true;')==1 and 'WatchFailed=false' not in text
+    assert order('public void Take(string line) {','if (line=="WATCH FAIL") WatchFailed=true;','if (line.StartsWith("WATCH ",StringComparison.Ordinal) && Watch(line)) return;','if (passed) { Wrong(); return; }')
     assert order('if (passed) { Wrong(); return; }','if (begun!=ended || begun>=cases.Length || cases[begun]!=match.Groups[1].Value) { Wrong(); return; }',
                  'if (begun!=ended+1 || cases[ended]!=match.Groups[1].Value) { Wrong(); return; }','if (ended!=cases.Length || Failed!=0 ||','            Stray();\n        }')
-    assert '$cases.Count -ne 102' in text
+    assert '$cases.Count -ne 104' in text
     # Nothing raw in the public log.
     assert '.Message' not in text and 'StackTrace' not in text and 'ReadLine(' not in text and 'ReadToEnd' not in text
     assert text.count('Console.WriteLine(')==3 and 'Console.WriteLine("SUP | "+text)' in text and 'result.ErrorBytes+=count;' in text
     assert 'const int longest=600,most=512*1024;' in text
 runs(runner)
 for old,new in [('uint wait=rest<=0 ? 258u : ','uint wait='),(' || result.Milliseconds>limit',''),('result.Left=Counts(job).Active;','Thread.Sleep(200); result.Left=Counts(job).Active; result.Left=0;'),
-                ('    if ($result.Left -ne 0) {','    if ($false) {'),(' && Foreign==0',''),(' && Disordered==0',''),('ended==cases.Length && Failed==0','Failed==0'),
+                ('    if ($result.Left -ne 0) {','    if ($false) {'),(' && Foreign==0',''),(' && !Cut && Watched;',' && !Cut;'),(' && !WatchFailed;',';'),('            if (line=="WATCH FAIL") WatchFailed=true;\n',''),
+                ("    if ($result.Story.WatchFailed) { 'the watch failed' }\n",''),('Sums==1 && counted','counted'),(' && Disordered==0',''),('ended==cases.Length && Failed==0','Failed==0'),
                 ('            Stray();\n        }','            Print(line);\n        }'),('if (passed) { Wrong(); return; }','')]:
     assert old in runner,old
     try: runs(runner.replace(old,new,1))
     except (AssertionError,ValueError): continue
     raise AssertionError((old,new))
 listed=re.findall(r'Of\("(\w+)","([a-z0-9-]+)"',Path('CrossApp/Suite.cs').read_text())
-assert len(listed)==102==len(set(listed)) and all(re.fullmatch('[0-9RS]{1,4}',x) and len(y)<=40 for x,y in listed)
+assert len(listed)==104==len(set(listed)) and all(re.fullmatch('[0-9RS]{1,4}',x) and len(y)<=40 for x,y in listed)
 for driver in [script,Path('ci.ps1').read_text()]:
     call="Invoke-Checked python @('-I','-B','-X','utf8','Tests/audit.py','--package-pri',$run,$sdkBin,$env:NUGET_PACKAGES)"
     assert driver.count(call)==1 and driver.index("'after unpacking'")<driver.index(call)<driver.index("throw 'Packed gate mismatch'")

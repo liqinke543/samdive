@@ -24,6 +24,82 @@ sealed partial class ContainedProcess {
     bool struck;
     // Any accepted termination.
     bool felled;
+    // Two facts for the log, kept apart: every termination, and the one call that
+    // creates the process. Each is put between two moments, taken on its own thread
+    // before the call to Windows and behind it. The order is one count for this job,
+    // the ticks are those of the monotonic clock. The moments stand around the
+    // wrapping of a call and not around the call itself: a thread can be held up
+    // between the two. So an order is a hint that two calls met, and no more.
+    //
+    // A record comes behind everything that decides. The counts and marks of a
+    // termination stand before its record is written, and a created process is
+    // owned by its handles before its record is. A record takes no memory: the
+    // slots are there before the job has an owner, and only numbers go into them.
+    // One that cannot be written, or finds no slot, leaves the record torn. A
+    // torn record is evidence of nothing, and nothing that decides ever reads one.
+    internal readonly record struct Moment(long Order,long Ticks);
+    internal readonly record struct Blow(Moment Entered,Moment Returned,bool Accepted);
+    // "Error" is the number Windows gave, read at once, or the one a test gave.
+    internal readonly record struct Creation(Moment Before,Moment After,bool Done,int Error,bool Feigned);
+    const int Slots=8;
+    readonly long origin=Stopwatch.GetTimestamp();
+    readonly Blow[] blows=new Blow[Slots];
+    int noted;
+    Creation made;
+    bool tried,torn;
+    long order;
+    // Tests only: stands for a record that cannot be written, of a "blow" or of the "creation".
+    internal Action<string>? Flaw;
+    Moment Stamp() => new(Interlocked.Increment(ref order),Stopwatch.GetTimestamp());
+    internal Creation? Made { get { lock (arbitration) return tried ? made : null; } }
+    internal Blow[] Blows { get { lock (arbitration) return blows[..noted]; } }
+    internal bool Torn { get { lock (arbitration) return torn; } }
+    // Whether an accepted termination and the creation were under way at the same
+    // time, by the four moments alone, and only when the record is whole. Asked
+    // behind the creation: a termination that began before it was over holds the
+    // lock or is through, so it is on record, and one that began later is not
+    // counted, whenever this is read. It says that the two wrappings met. It does
+    // not say that the calls met, or that one came of the other.
+    internal bool Crossed {
+        get {
+            lock (arbitration) {
+                if (torn || !tried) return false;
+                for (int i=0;i<noted;i++)
+                    if (blows[i].Accepted && blows[i].Entered.Order<made.After.Order && blows[i].Returned.Order>made.Before.Order) return true;
+                return false;
+            }
+        }
+    }
+    // Inside the lock, and behind the counts and marks of the termination. Fails
+    // into "torn" and into nothing else.
+    void Jot(Moment entered,bool accepted) {
+        try {
+            Flaw?.Invoke("blow");
+            var returned=Stamp();
+            if (noted<Slots) blows[noted++]=new(entered,returned,accepted);
+            else torn=true;
+        } catch { torn=true; }
+    }
+    // Behind the handles of a process that was created. The same.
+    void Wrote(Moment before,bool done,int error,bool feigned) {
+        try {
+            Flaw?.Invoke("creation");
+            var after=Stamp();
+            lock (arbitration) {
+                made=new(before,after,done,error,feigned);
+                tried=true;
+            }
+        } catch { torn=true; }
+    }
+    // Tests only: a creation that calls nothing and fails with this number.
+    // "during" is what happens while it is under way.
+    internal bool Feign(int error,Action? during=null) {
+        Require(outer);
+        var before=Stamp();
+        during?.Invoke();
+        Wrote(before,false,error,true);
+        return false;
+    }
     // Ends every process in the job, at once and without asking. Also called by
     // the door, on its own thread, so it relies on nothing the launch has done.
     internal bool Strike() {
@@ -31,19 +107,22 @@ sealed partial class ContainedProcess {
             Attempts++;
             // Read first. A process created behind the call was not met by it.
             bool met=process!=null;
+            var entered=Stamp();
             try {
                 if (Attempts>Denials && TerminateJobObject(job,Forced)) {
                     felled=true;
                     struck|=met;
+                    Jot(entered,true);
                     return true;
                 }
             } catch (ObjectDisposedException) { }
             Refusals++;
+            Jot(entered,false);
             return false;
         }
     }
     bool Struck { get { lock (arbitration) return struck; } }
-    bool Felled { get { lock (arbitration) return felled; } }
+    internal bool Felled { get { lock (arbitration) return felled; } }
     // A count that cannot be read is not zero.
     uint Left() { try { return Tally(Active()); } catch (Rejected) { return uint.MaxValue; } }
     public bool TreeEmpty => outer && Active()==0;
@@ -96,6 +175,18 @@ sealed partial class ContainedProcess {
         try { if (process!=null) host=Ended is uint code ? code.ToString() : "alive"; } catch { }
         return $"attempts={Attempts} refusals={Refusals} drains={Drains} resumes={ResumeCalls} renewals={Renewals} left={left} lag={lag} host={host} cleared={Cleared}";
     }
+    long Micro(Moment moment) => (moment.Ticks-origin)*1000000/Stopwatch.Frequency;
+    // A second line: the creation and the terminations on record, each with its
+    // two orders and its two times in microseconds of this job. Fixed words and
+    // numbers.
+    internal string Calls() {
+        string call="call=none";
+        if (Made is {} known)
+            call=$"call={(known.Feigned ? "feigned" : "real")} done={known.Done} error={known.Error} order={known.Before.Order}-{known.After.Order} us={Micro(known.Before)}-{Micro(known.After)}";
+        var all=Blows;
+        return $"{call} crossed={Crossed} torn={Torn} blows={all.Length}"+
+            string.Concat(all.Select(blow=>$" {blow.Entered.Order}-{blow.Returned.Order}@{Micro(blow.Entered)}-{Micro(blow.Returned)}{(blow.Accepted ? "+" : "-")}"));
+    }
 }
 
 static partial class Supervisor {
@@ -124,19 +215,23 @@ static partial class Supervisor {
     static readonly System.Collections.Concurrent.ConcurrentQueue<string> notes=new();
     static void Note(string line) {
         notes.Enqueue(line);
-        while (notes.Count>12) notes.TryDequeue(out _);
+        while (notes.Count>24) notes.TryDequeue(out _);
     }
     // Never the message: it can carry a path or data.
     static string Told(Exception? error) => error==null ? "none" :
         error is Evidence missing ? "Evidence@"+missing.Site : error.GetType().Name+"@"+error.HResult.ToString("X8");
+    // A creation that failed while an accepted termination was under way. The two
+    // met. Which came of which is not known, and this does not say. What the
+    // creation itself reported stays in Plan.Unmade.
+    sealed class Coincided : OperationCanceledException { }
     sealed class BadReceipt : IOException { }
     sealed class WrongPeer : IOException { }
     internal static int Launches;
 
     // Everything that differs between the shipped entry and a test run is data
     // in this object. Supervise() has no branch that asks which of the two it is.
-    // The six callbacks only observe, at fixed points. Hold, Disk, Listen and
-    // Thaw are the lowest-level process, file and pipe calls, which a test may
+    // The six callbacks only observe, at fixed points. Hold, Disk, Listen, Create
+    // and Thaw are the lowest-level process, file and pipe calls, which a test may
     // wrap. No value here stands for "resumed": tests knock as well.
     internal sealed class Plan(Func<string> site,string mode,long end) {
         public Func<string> Site=>site;
@@ -152,10 +247,15 @@ static partial class Supervisor {
         public int Denials;
         public Func<uint,uint>? Tally;
         public Exception? Fault;
+        // A creation that failed, as it failed, whatever the run is then told as.
+        public LaunchFailure? Unmade;
+        // Tests only: a record that cannot be written (ContainedProcess.Flaw).
+        public Action<string>? Flaw;
         // The only image whose process, as the creator of this process, is heard at the door.
         public string Owner=Environment.ProcessPath ?? "";
         public Func<string,Patron?> Hold=Patron.Hold;
         public Ledger.Disk Disk=new();
+        public Func<ContainedProcess,Func<bool>,bool> Create=(_,create)=>create();
         public Func<Func<bool>,bool> Thaw=thaw=>thaw();
         public Func<NamedPipeServerStream,CancellationToken,Task> Listen=(pipe,token)=>pipe.WaitForConnectionAsync(token);
     }
@@ -212,7 +312,7 @@ static partial class Supervisor {
             if (!await Timely(ledger.Begin,door.Limit)) return await Alarm(ledger,door) ? Unknown : Unstarted;
             if (plan.Committed!=null) await plan.Committed();
             long until=Math.Min(plan.End,now+10000);
-            using var tree=new ContainedProcess(until+2500,outer:true) {Denials=plan.Denials};
+            using var tree=new ContainedProcess(until+2500,outer:true) {Denials=plan.Denials,Flaw=plan.Flaw};
             if (plan.Tally!=null) tree.Tally=plan.Tally;
             try {
                 if (door.Own(tree)) {
@@ -229,7 +329,11 @@ static partial class Supervisor {
             bool stopped=door.Stopped;
             door.Seal();
             int result=!gone ? Unknown : stopped ? 0 : tree.Crashed ? 6 : Unknown;
-            void Report() => Note($"run {plan.Mode} result={result} stopped={stopped} gone={gone} spare={due-now} {tree.Facts()} fault={Told(plan.Fault)}");
+            void Report() {
+                Note($"run {plan.Mode} result={result} stopped={stopped} gone={gone} spare={due-now} {tree.Facts()} fault={Told(plan.Fault)}");
+                // For the log only. Whatever goes wrong with it, the run goes on.
+                try { Note($"made {plan.Mode} {tree.Calls()} kept={Told(plan.Unmade)}"); } catch { }
+            }
             Report();
             if (plan.Judged!=null) await plan.Judged(tree,result);
             if (result==0 && await Proven(tree,ledger,due)) return 0;
@@ -272,8 +376,19 @@ static partial class Supervisor {
             },release:door==null || plan==null ? null : thaw=>{
                 plan.Suspended?.Invoke(tree);
                 return door.Release(()=>Environment.TickCount64<until && plan.Thaw(thaw));
-            });
+            },create:door==null || plan==null ? null : make=>plan.Create(tree,make));
         } catch (Rejected) when (door is {Cut.IsCancellationRequested:true}) { throw new OperationCanceledException(); }
+          // The failure is kept as it is, in a place of its own. The run is told as
+          // ended only when the moments taken around the two calls show an accepted
+          // termination under way during the creation, and then as "Coincided": the
+          // cause is open. A creation that began behind a termination that was over,
+          // or was over before one began, or met one that was refused, stays a failure.
+          // Nothing is read here that could still change.
+          catch (LaunchFailure error) {
+            if (plan!=null) plan.Unmade=error;
+            if (door!=null && error.Crossed) throw new Coincided();
+            throw;
+        }
         if (plan?.Running!=null) await plan.Running(tree);
         long left=until-Environment.TickCount64;
         Check(left is >0 and <=30000);
