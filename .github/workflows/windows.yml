@@ -1,12 +1,12 @@
 name: Windows x64 synthetic checks
 'on':
   push:
-    branches: ['dev/windows-v1', 'dev/mainline-candidate-6']
+    branches: ['dev/windows-v1', 'dev/owner-cage-1']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/mainline-candidate-6') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
+    if: github.event.repository.private == false && github.event.deleted == false && ((github.event.created == true && github.ref == 'refs/heads/dev/owner-cage-1') || (github.event.created == false && github.ref == 'refs/heads/dev/windows-v1')) && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -29,13 +29,13 @@ jobs:
           $commitCode = $LASTEXITCODE
           if ($commitCode -ne 0) { throw 'Cannot read candidate' }
           $parents = @($header | Where-Object { $_ -cmatch '^parent [0-9a-f]{40}$' })
-          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent 2171c8ddbae3d2fdaf6fd3450f1d6968c503007a') { throw 'Unexpected parent' }
-          $tree = git rev-parse "2171c8ddbae3d2fdaf6fd3450f1d6968c503007a^{tree}"
+          if ($parents.Count -ne 1 -or $parents[0] -cne 'parent f5d4b79b318e0524bb76ae91b782d7ee23371024') { throw 'Unexpected parent' }
+          $tree = git rev-parse "f5d4b79b318e0524bb76ae91b782d7ee23371024^{tree}"
           $treeCode = $LASTEXITCODE
-          if ($treeCode -ne 0 -or $tree -cne '347a8cf062182e85e3ac720df01ee42e3403999f') { throw 'Unexpected parent tree' }
+          if ($treeCode -ne 0 -or $tree -cne '2be4d79d53fed223349e57936dbdd7f17c170c14') { throw 'Unexpected parent tree' }
           $tracked = @(git ls-tree -r HEAD)
           $listCode = $LASTEXITCODE
-          if ($listCode -ne 0 -or $tracked.Count -ne 65) { throw 'Unexpected source count' }
+          if ($listCode -ne 0 -or $tracked.Count -ne 74) { throw 'Unexpected source count' }
           $pins = @{
             'App/App.xaml' = '43db81cc438b1a1fef751753bc03cddbc3a73326'
             'App/App.xaml.cs' = '115699341192927256ed1293cb20ac9326951074'
@@ -78,13 +78,22 @@ jobs:
             'CrossApp/audit_supervisor.py' = '37468825fb8a7d727da89997599d5de2ed34b5e0'
             'CrossApp/supervise.ps1' = '6a30f25692453a151252e0e8190e471104f8069b'
             'Directory.Build.props' = '9d9d2693010f8f5a8f05ea870fae20eb8d62ad07'
+            'Link/Cage.cs' = '607e39fcc5695e1460dc5791a5db0340398dfd57'
+            'Link/Kernel.cs' = '3cc33184b98d32a796ac63d070837aa957dfe75f'
+            'Link/Link.csproj' = 'b15da817de33207924c295e3961d18c4db5f1a8b'
+            'Link/State.cs' = '73ce3914dba1dde9ed3810c61609677c9ef54913'
+            'LinkTests/Cases.cs' = '4b01b19c48d43561ada2a52bbf8f868ef00e15de'
+            'LinkTests/LinkTests.csproj' = '93b41cc86d8bcac9610cdfe1b561a9efe9b75315'
+            'LinkTests/Program.cs' = '97bd5662b0c206cfa68f83437d3c5bd159a9c5e4'
+            'LinkTests/audit_cage.py' = 'ba0b92cf8d3009ed98750f56fcc7a7cb993444fd'
+            'LinkTests/cage.ps1' = '84523ae523475ad031fef2f3f328f05319d6d86f'
             'Native/gate.cpp' = '1478a094e30f1eef35afc996d3e85360926c2b40'
             'Native/test.cpp' = 'e08f33c3ea04d85de67cf2d5a49326de6bd80fca'
             'NuGet.Config' = 'aa792ecf3309d0f5e69dde81410d81cab6da4c0a'
             'PackageChecks.ps1' = 'da607327f174fe6cd72ec57eabfd1c6fcec5684b'
             'Pilot/Pilot.csproj' = '3864b2276d51dfbb8120cb9de1bd90d0c95c5c99'
             'Pilot/Program.cs' = 'c82b010d5d862af43b212c6a72ce2c47320a4d42'
-            'README.md' = '797f02689727e0307d3a92802559161948d30d24'
+            'README.md' = '0d4a684bb8dd4ef23cf0c7e6dc469d79cfc0f0cc'
             'Tests/Build.Tests.ps1' = 'da3d8d80259f53ef2f6966c833a6a34c84b89bd9'
             'Tests/FifthReview.cs' = '4882abfe98c1337673ace19f5fa2287475a51433'
             'Tests/FourthReview.cs' = 'c025c1b311ba2eb2e4fe7423807823c23801d429'
@@ -99,7 +108,7 @@ jobs:
             'Tests/mutate.py' = 'ccdd9054f0266760024ec25ac2a7514d677b921f'
             'Tests/restart_model.py' = 'bd0c2ef6a1f955e10504805be666f5dfaea00ade'
             'build.ps1' = '71ac22296e6984633b170d1aba9ccdc6be1b830a'
-            'ci.ps1' = '13086e019c67c25abc2fc3a34cafd3a9e9c46fdd'
+            'ci.ps1' = 'a534ae4bcd16a8a99b93454c53c431bd1bf175f0'
             'global.json' = '2a74454d8d9ab7f468387bb4997ba1309bb6ef1a'
           }
           git diff --quiet HEAD --
@@ -124,6 +133,9 @@ jobs:
           python -B CrossApp/audit_supervisor.py
           $supervisorCode = $LASTEXITCODE
           if ($supervisorCode -ne 0) { throw 'Supervisor source audit failed' }
+          python -B LinkTests/audit_cage.py
+          $cageCode = $LASTEXITCODE
+          if ($cageCode -ne 0) { throw 'Cage source audit failed' }
           & ./Tests/Build.Tests.ps1
           if (!$?) { throw 'PowerShell script failed' }
           & ./Tests/Package.Tests.ps1
@@ -150,5 +162,7 @@ jobs:
             Pilot/packages.lock.json
             Tests/packages.lock.json
             CrossApp/packages.lock.json
+            Link/packages.lock.json
+            LinkTests/packages.lock.json
             build/licenses.csv
             build/unsigned.sha256
