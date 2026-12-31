@@ -796,8 +796,18 @@ try {
     Invoke-CrossAppSuite $true
     $lifecycleOK = $true
 } catch { Write-Output "CrossCheck lifecycle FAILED phase=$script:crossPhase" }
+# The supervisor cases run whatever came of the two suites above, so one run shows all.
+$supervisorOK = $false
+try {
+    Assert-LabStopped
+    & "$PSScriptRoot/CrossApp/supervise.ps1" -Folder $isolated -Runtime $dotnetRoot
+    Assert-LabStopped
+    $supervisorOK = $true
+} catch { Write-Output "Supervisor cases FAILED" }
 Write-Output "CrossCheck syntheticOK=$syntheticOK lifecycleOK=$lifecycleOK"
+Write-Output "Supervisor supervisorOK=$supervisorOK"
 if (!$syntheticOK -or !$lifecycleOK) { throw 'CrossApp suite failure' }
+if (!$supervisorOK) { throw 'Supervisor suite failure' }
 & "$PSScriptRoot/Tests/Package.Tests.ps1"
 if (!$?) { throw 'Package checks failed' }
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml

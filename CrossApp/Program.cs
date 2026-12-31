@@ -3,6 +3,7 @@ using System.Security.Principal;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
@@ -79,6 +80,20 @@ static class Program {
             try { return Lifecycle.Peer(fixturePipe,fixtureEnd,args[0]=="--fixture-parent").GetAwaiter().GetResult(); }
             catch (Exception failure) { FixtureFault.Publish(fixturePipe,failure); throw; }
         }
+        if (args is ["--test-supervisor"]) return Supervisor.Tests().GetAwaiter().GetResult();
+        if (args is ["--tree-unit"]) { Thread.Sleep(6000); return 0; }
+        if (args is ["--tree-server" or "--tree-client",var pair,var due] && long.TryParse(due,out var pairEnd))
+            return Supervisor.Sibling(args[0],pair,pairEnd).GetAwaiter().GetResult();
+        if (args is [var scripted,var scriptKey,var scriptStamp] && Supervisor.Scripted(scripted) &&
+            long.TryParse(scriptStamp,out var scriptUntil))
+            return Supervisor.Stray(scripted,scriptKey,scriptUntil).GetAwaiter().GetResult();
+        if (args is [var honest,var testKey,var testStamp] && Supervisor.Honorable(honest) && long.TryParse(testStamp,out var testUntil))
+            return Supervisor.LeaseFixture(honest,testKey,testUntil).GetAwaiter().GetResult();
+        if (args is [var raced,var raceKey,var raceStamp] && Supervisor.Raced(raced) && long.TryParse(raceStamp,out var raceUntil))
+            return Supervisor.Race(raced,raceKey,raceUntil);
+        if (args is ["--tree-host" or "--tree-guardian" or "--tree-child" or "--tree-leaf",var name,var stamp] &&
+            long.TryParse(stamp,out var end))
+            return Supervisor.Fixture(args[0],name,end).GetAwaiter().GetResult();
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             return 2;
         if (args is ["--observe",var pipe,var time] && long.TryParse(time,out var until))
@@ -107,8 +122,29 @@ static class Program {
             };
             return new Application().Run(sample);
         }
-        if (args.Length!=0) return 2;
-        return new Application().Run(new PanelWindow());
+        if (args.Length==0) {
+            int result=Supervisor.Panel().GetAwaiter().GetResult();
+            if (result==5) Console.Error.WriteLine("Supervisor unresolved. The next start is paused, and blocked until the alarm is cleared in the application.");
+            if (result==8) Console.Error.WriteLine("Supervisor not started. Nothing was launched and nothing was recorded. It can only be resumed by the application that started it.");
+            return result;
+        }
+        if (args is not ["--panel-host",var grantPipe,var expiry] || !long.TryParse(expiry,out var limit) ||
+            !Supervisor.Admit("--panel-host",grantPipe,limit).GetAwaiter().GetResult()) return 2;
+        return PanelHost();
+    }
+    // The panel of an admitted host, from first to last. "opening" only lets a
+    // test reach the window before it is shown.
+    internal static int PanelHost(Action<PanelWindow>? opening=null) {
+        var pulse=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(150)};
+        pulse.Tick+=(_,_)=>Supervisor.Pulse();
+        pulse.Start();
+        var panel=new PanelWindow();
+        opening?.Invoke(panel);
+        new Application().Run(panel);
+        pulse.Stop();
+        // The window is gone, whatever closed it. That is a full stop too.
+        Supervisor.Halt();
+        return Supervisor.Await().GetAwaiter().GetResult();
     }
 }
 
@@ -120,6 +156,8 @@ sealed class PanelWindow : Window {
     readonly Button pause=new(){Content="暂停并撤权"};
     readonly Button stop=new(){Content="停止"};
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap};
+    // Stays on screen. "status" is overwritten by every later message.
+    readonly TextBlock notice=new(){TextWrapping=TextWrapping.Wrap};
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(50)};
     sealed record Scope(Goal Task,WindowsDesk.Pin A,WindowsDesk.Pin B);
     Scope? bound,grant;
@@ -128,6 +166,34 @@ sealed class PanelWindow : Window {
     bool closed,retired;
     long deadline;
     string? reason;
+    readonly StopKeys keys=new();
+    // The window keeps only a weak reference to its hook.
+    HwndSourceHook? hook;
+    nint claimed;
+    // Button, Esc twice, the shortcut, or the closed window. No acting and no
+    // reading after this line. The supervisor then ends this whole process and
+    // everything it started, without waiting for what is under way.
+    void FullStop() {
+        Supervisor.Halt();
+        Cancel("已完全停止，再次运行须在主应用里提出继续");
+    }
+    // The user took the mouse or keyboard. Not a stop.
+    void Interrupted(string text) {
+        Supervisor.Interrupt();
+        Cancel(Supervisor.Stopping ? "已完全停止" : text+"。临时打断，等待 3 秒后可继续");
+    }
+    void OnKey(object sender,KeyEventArgs e) {
+        if (e.Key==Key.Escape) {
+            if (keys.Escape(Environment.TickCount64,e.IsRepeat)) FullStop();
+            return;
+        }
+        keys.Other();
+        if (e.Key==Key.OemPeriod && Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)) FullStop();
+    }
+    nint OnMessage(nint window,int message,nint first,nint second,ref bool handled) {
+        if (message==StopShortcut.Message && first==StopShortcut.Id) { handled=true; FullStop(); }
+        return 0;
+    }
     void Clear() {
         grant=null;
         a.IsChecked=b.IsChecked=false;
@@ -157,9 +223,18 @@ sealed class PanelWindow : Window {
             stack.Children.Add(c);
         }
         stack.Children.Add(status);
+        stack.Children.Add(notice);
         Bind(null);
         long panelId=Random.Shared.NextInt64(1,long.MaxValue);
-        SourceInitialized+=(_,_)=>WindowsDesk.Publish(new WindowInteropHelper(this).Handle,panelId,panelId,1);
+        SourceInitialized+=(_,_)=>{
+            nint handle=new WindowInteropHelper(this).Handle;
+            WindowsDesk.Publish(handle,panelId,panelId,1);
+            hook=OnMessage;
+            HwndSource.FromHwnd(handle)!.AddHook(hook);
+            if (StopShortcut.Claim(handle)) claimed=handle;
+            else notice.Text="Ctrl+Shift+句号 已被其他程序占用，只在本窗口内有效。停止按钮和连按两次 Esc 可用。";
+        };
+        PreviewKeyDown+=OnKey;
         a.Checked+=(_,_)=>Authorize();
         b.Checked+=(_,_)=>Authorize();
         a.Unchecked+=(_,_)=>{ grant=null; run.IsEnabled=false; };
@@ -184,8 +259,8 @@ sealed class PanelWindow : Window {
         };
         run.Click+=async (_,_)=>await Start();
         pause.Click+=(_,_)=>Cancel("暂停 · 重新授权后从头观察");
-        stop.Click+=(_,_)=>Cancel("停止 · 授权失效");
-        Closing+=(_,_)=>{ closed=true; timer.Stop(); Cancel("停止"); };
+        stop.Click+=(_,_)=>FullStop();
+        Closing+=(_,_)=>{ Supervisor.Halt(); closed=true; timer.Stop(); if (claimed!=0) StopShortcut.Release(claimed); Cancel("停止"); };
         timer.Tick+=(_,_)=>{
             if (bound!=null) {
                 try { bound.A.Verify(); bound.B.Verify(); }
@@ -212,23 +287,40 @@ sealed class PanelWindow : Window {
             }
             if (mission==null) return;
             if (Environment.TickCount64>=deadline) Cancel("授权已过期");
-            else if (desk?.InputChanged()!=false) Cancel("输入或焦点变化");
+            else if (desk?.InputChanged()!=false) Interrupted("输入或焦点变化");
             else if (!IsVisible || WindowState==WindowState.Minimized) Cancel("面板不可见");
         };
     }
+    // Held for as long as this process lives. A job closes with its last handle
+    // and takes the sample window with it.
+    static readonly List<ContainedProcess> samples=new();
     static async Task<WindowsDesk.Pin> Launch(string flag) {
-        var path=Environment.ProcessPath!;
-        if (!string.Equals(System.IO.Path.GetFileName(path),"CrossApp.exe",StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException();
-        var p=Process.Start(new ProcessStartInfo(path,flag){UseShellExecute=false})!;
-        for (int i=0;i<50;i++) {
-            await Task.Delay(100);
-            p.Refresh();
-            if (p.MainWindowHandle==0) continue;
-            var pin=WindowsDesk.Pin.Capture(p,p.MainWindowHandle);
-            if (pin.Revision>0) return pin;
+        long limit=Environment.TickCount64+5000;
+        void Guard() {
+            if (!Supervisor.Bound || Environment.TickCount64>=limit) throw new Rejected(Failure.Unproven);
         }
-        throw new TimeoutException();
+        var child=new ContainedProcess(limit+750);
+        try {
+            child.Start(flag,Guid.NewGuid().ToString("N"),limit,Guard);
+            var p=child.SampleOwner();
+            for (int i=0;i<50;i++) {
+                await Task.Delay(100);
+                Guard();
+                p.Refresh();
+                if (p.MainWindowHandle==0) continue;
+                var pin=WindowsDesk.Pin.Capture(p,p.MainWindowHandle);
+                if (pin.Revision>0) {
+                    pin.Verify();
+                    samples.Add(child);
+                    return pin;
+                }
+            }
+            throw new TimeoutException();
+        } catch {
+            Supervisor.Invalidate();
+            child.Dispose();
+            throw;
+        }
     }
     void Cancel(string text) {
         mission?.Stop();
@@ -238,7 +330,8 @@ sealed class PanelWindow : Window {
     }
     async Task Start() {
         var scope=grant;
-        if (mission!=null || retired || scope==null || scope!=bound || (int)scope.Task!=goal.SelectedIndex ||
+        if (Supervisor.Bound && !Supervisor.Ready) { status.Text="刚被键鼠操作打断，等待 3 秒后再继续"; return; }
+        if (!Supervisor.Ready || mission!=null || retired || scope==null || scope!=bound || (int)scope.Task!=goal.SelectedIndex ||
             a.IsChecked!=true || b.IsChecked!=true || !IsActive) { Clear(); return; }
         reason=null;
         Clear();
@@ -246,7 +339,7 @@ sealed class PanelWindow : Window {
         status.Text="模拟模型运行中 · 任意输入停止";
         try {
             var panel=WindowsDesk.Pin.Capture(Process.GetCurrentProcess(),new WindowInteropHelper(this).Handle);
-            desk=new WindowsDesk(panel,scope.A,scope.B,()=>Cancel("焦点异常"));
+            desk=new WindowsDesk(panel,scope.A,scope.B,()=>Interrupted("焦点异常"));
             deadline=Environment.TickCount64+30000;
             var active=new Mission(desk,scope.Task,
                 new StructuredPlanner(_=>(new Synthetic(),new Caps("offline",false))),
