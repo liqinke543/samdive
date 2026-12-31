@@ -26,20 +26,21 @@ sealed class ObserverHost {
         if (!value) throw new Rejected(Failure.Unproven);
     }
     public Result Read(Request request,Action check,long missionEnd) {
-        Require(Volatile.Read(ref failed)==0 && Interlocked.Exchange(ref busy,1)==0);
+        Require(Supervisor.Ready && Volatile.Read(ref failed)==0 && Interlocked.Exchange(ref busy,1)==0);
         var round=new Round(missionEnd);
         try {
             lock(gate) {
                 Require(!revoked);
                 current=round;
             }
-            return round.Run<Result>("--observe",check,async pipe=>{
-                check();
+            void Guard() { Require(Supervisor.Ready); check(); }
+            return round.Run<Result>("--observe",Guard,async pipe=>{
+                Guard();
                 await pipe.Send(JsonSerializer.Serialize(request));
                 for (int messages=0;messages<64;messages++) {
-                    check();
+                    Guard();
                     var line=await pipe.Receive();
-                    check();
+                    Guard();
                     if (line=="?") { await pipe.Send("+"); continue; }
                     Require(line.StartsWith('!'));
                     var result=JsonSerializer.Deserialize<Result>(line[1..])!;
@@ -50,7 +51,7 @@ sealed class ObserverHost {
             }).GetAwaiter().GetResult();
         } finally {
             lock(gate) current=null;
-            if (!round.Cleared) Interlocked.Exchange(ref failed,1);
+            if (!round.Cleared) { Supervisor.Invalidate(); Interlocked.Exchange(ref failed,1); }
             Volatile.Write(ref busy,0);
             if (!Cleared) throw new Rejected(Failure.Unproven);
         }
