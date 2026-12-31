@@ -6,7 +6,9 @@ using Microsoft.Win32.SafeHandles;
 namespace Samdive.CrossApp;
 
 // One non-inheritable job and process handle per invocation. No launch fallback.
-sealed class ContainedProcess : IDisposable {
+// Nothing is inherited, except by a supervisor, which gets exactly one handle:
+// that of the process creating it (see Supervisor.Patron).
+sealed partial class ContainedProcess : IDisposable {
     [StructLayout(LayoutKind.Sequential)]
     struct Limits {
         public long ProcessTime,JobTime;
@@ -49,13 +51,13 @@ sealed class ContainedProcess : IDisposable {
     [DllImport(Kernel)] static extern bool TerminateProcess(SafeProcessHandle process,uint code);
     [DllImport(Kernel)] static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint id);
     [DllImport(Kernel)] static extern bool GetProcessTimes(SafeProcessHandle process,out long created,out long exited,out long kernel,out long user);
-    [DllImport(Kernel)] static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport(Kernel)] internal static extern uint GetProcessId(SafeProcessHandle process);
     [DllImport(Kernel)] static extern uint ResumeThread(SafeFileHandle thread);
     [DllImport(Kernel)] static extern bool TerminateJobObject(SafeFileHandle job,uint code);
     [DllImport(Kernel)] static extern uint WaitForSingleObject(SafeProcessHandle process,uint milliseconds);
     [DllImport(Kernel)] static extern bool GetExitCodeProcess(SafeProcessHandle process,out uint code);
-    const uint KillOnClose=0x2000, ActiveLimit=8, Suspended=4, Extended=0x80000, NoWindow=0x08000000, DetachedProcess=0x00000008;
-    const uint JobList=0x0002000D;
+    const uint KillOnClose=0x2000, ActiveLimit=8, Suspended=4, Extended=0x80000, DetachedProcess=0x00000008;
+    const uint JobList=0x0002000D, HandleList=0x00020002;
     readonly SafeFileHandle job;
     readonly long end;
     readonly bool witnessEnabled;
@@ -84,49 +86,60 @@ sealed class ContainedProcess : IDisposable {
     public bool Cleared { get; private set; }
     public bool Exited => process!=null && WaitForSingleObject(process,0)==0;
     static void Require(bool ok) { if (!ok) throw new Rejected(Failure.Unproven); }
-    public ContainedProcess(long end,bool parentFixture=false) {
+    public ContainedProcess(long end,bool parentFixture=false,bool outer=false) {
+        this.outer=outer;
         witnessEnabled=parentFixture;
         this.end=end;
         Require(IntPtr.Size==8 && Marshal.SizeOf<Limits>()==144 && Marshal.SizeOf<StartupEx>()==112);
         job=CreateJobObjectW(0,0);
         try {
-            Limits limits=new(){Flags=KillOnClose|ActiveLimit,Active=parentFixture ? 2u : 1u};
+            Limits limits=new(){Flags=KillOnClose|ActiveLimit,Active=outer ? 4u : parentFixture ? 2u : 1u};
             uint size=(uint)Marshal.SizeOf<Limits>();
             Require(!job.IsInvalid && SetInformationJobObject(job,9,ref limits,size));
             Require(QueryInformationJobObject(job,9,out var actual,size,out var used) &&
                     used==size && actual.Flags==limits.Flags && actual.Active==limits.Active);
         } catch { job.Dispose(); throw; }
     }
-    public void Start(string mode,string pipe,long cutoff,Action check,bool failStart=false,bool failMembership=false,Action<uint>? onSuspended=null,MembershipProbe probe=MembershipProbe.None) {
+    public void Start(string mode,string pipe,long cutoff,Action check,bool failStart=false,bool failMembership=false,Action<uint>? onSuspended=null,MembershipProbe probe=MembershipProbe.None,Func<Func<bool>,bool>? release=null) {
+        bool isSample=mode is "--orders" or "--draft" or "--tree-unit";
+        Require(outer || Heir==null);
+        // Of the processes inside a host only the test unit may wrap the release.
+        Require(release==null || outer || mode=="--tree-unit");
+        bool leased=isSample || mode=="--observe";
         Require(!ExitWatch.Outstanding && process==null && !job.IsClosed && Guid.TryParseExact(pipe,"N",out _) &&
-                mode is "--observe" or "--fixture-peer" or "--fixture-parent");
+                (outer ? mode is "--panel-host" or "--tree-host" or "--tree-guardian" or "--tree-server" or "--tree-client" || Supervisor.Honorable(mode) || Supervisor.Scripted(mode) || Supervisor.Raced(mode) : isSample || mode is "--observe" or "--fixture-peer" or "--fixture-parent"));
         Require(mode=="--fixture-peer" || (!failStart && !failMembership && onSuspended==null && probe==MembershipProbe.None));
         string exe=Path.Combine(AppContext.BaseDirectory,"CrossApp.exe");
         Require(string.Equals(exe,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase));
         if (failStart && mode=="--fixture-peer") exe+="|invalid";
-        var command=new StringBuilder($"\"{exe}\" {mode} {pipe} {cutoff}");
+        var command=isSample ? new StringBuilder($"\"{exe}\" {mode}") : new StringBuilder($"\"{exe}\" {mode} {pipe} {cutoff}");
         nuint bytes=0;
-        InitializeProcThreadAttributeList(0,1,0,ref bytes);
+        int slots=Heir==null ? 1 : 2;
+        InitializeProcThreadAttributeList(0,slots,0,ref bytes);
         Require(bytes>0 && bytes<=65536);
         // No inherited environment, profiler settings, application hooks or PATH.
-        string root=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        string runtime=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"../../.."));
-        Require(Path.IsPathFullyQualified(root) && Path.IsPathFullyQualified(runtime));
-        string block=$"DOTNET_CLI_TELEMETRY_OPTOUT=1\0DOTNET_EnableDiagnostics=0\0DOTNET_ROOT_X64={runtime}\0SystemRoot={root}\0\0";
+        // WPF looks for its fonts under "windir" and fails without it.
+        string block=Surroundings(Heir);
         nint attributes=Marshal.AllocHGlobal((int)bytes);
         nint slot=Marshal.AllocHGlobal(IntPtr.Size);
+        nint left=Marshal.AllocHGlobal(IntPtr.Size);
         nint environment=Marshal.StringToHGlobalUni(block);
         bool initialized=false;
         try {
-            initialized=InitializeProcThreadAttributeList(attributes,1,0,ref bytes);
+            initialized=InitializeProcThreadAttributeList(attributes,slots,0,ref bytes);
             Require(initialized);
             Marshal.WriteIntPtr(slot,job.DangerousGetHandle());
             Require(UpdateProcThreadAttribute(attributes,0,JobList,slot,(nuint)IntPtr.Size,0,0));
+            if (Heir!=null) {
+                Marshal.WriteIntPtr(left,Heir.Value);
+                Require(UpdateProcThreadAttribute(attributes,0,HandleList,left,(nuint)IntPtr.Size,0,0));
+            }
             StartupEx startup=new(){Size=(uint)Marshal.SizeOf<StartupEx>(),Attributes=attributes};
             check();
-            // Fixtures communicate over their existing named pipe, never a console.
-            uint consoleMode=mode=="--observe" ? NoWindow : DetachedProcess;
-            if (!CreateProcessW(exe,command,0,0,false,Suspended|Extended|consoleMode|0x400,environment,
+            // No console for anybody, the observer and the samples included: a
+            // console brings a host process of its own into the job, which is
+            // counted and limited there. They all speak through named pipes.
+            if (!CreateProcessW(exe,command,0,0,Heir!=null,Suspended|Extended|DetachedProcess|0x400,environment,
                                    AppContext.BaseDirectory,ref startup,out var created)) throw new LaunchFailure();
             process=new SafeProcessHandle(created.Process,true);
             using var thread=new SafeFileHandle(created.Thread,true);
@@ -140,7 +153,11 @@ sealed class ContainedProcess : IDisposable {
                 deferFirst=denyAll || probe==MembershipProbe.DelayedTermination;
                 member=false; // Simulate negative membership without escaping the real job.
             }
+            // Ended by a stop before it could be looked at. The count of the job
+            // says the rest (see Drain).
+            if (!member && Felled) throw new Rejected(Failure.Unproven);
             if (!member || failMembership) {
+                if (mode=="--observe") Supervisor.Invalidate();
                 if (member && failMembership) {
                     // Probe the previous kernel suspend count. Never resume this thread.
                     SuspendedProof=SuspendThread(thread)==1 && !Exited;
@@ -168,13 +185,73 @@ sealed class ContainedProcess : IDisposable {
                 throw new Rejected(Failure.Unproven);
             }
             check();
-            ResumeCalls++;
-            Require(ResumeThread(thread)==1);
+            // A process started inside a host is seen in the supervisor's job
+            // before it runs. The stop then reaches it whatever it does.
+            if (leased) Require(Supervisor.Bound && Supervisor.Covers(process));
+            check();
+            bool Thaw() {
+                ResumeCalls++;
+                return ResumeThread(thread)==1;
+            }
+            // The one time this thread is resumed. Decided under the lock that a
+            // stop is registered under: the door's for a host, the host's own
+            // for everything else.
+            Require(release==null ? Supervisor.Release(leased,Thaw) : release(Thaw));
         } finally {
             GC.KeepAlive(job);
+            GC.KeepAlive(Heir);
             if (initialized) DeleteProcThreadAttributeList(attributes);
             Marshal.FreeHGlobal(environment);
             Marshal.FreeHGlobal(slot);
+            Marshal.FreeHGlobal(left);
+            Marshal.FreeHGlobal(attributes);
+        }
+    }
+    static string Surroundings(Supervisor.Bequest? heir) {
+        string root=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string runtime=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"../../.."));
+        Require(Path.IsPathFullyQualified(root) && Path.IsPathFullyQualified(runtime));
+        return $"DOTNET_CLI_TELEMETRY_OPTOUT=1\0DOTNET_EnableDiagnostics=0\0DOTNET_ROOT_X64={runtime}\0{(heir==null ? "" : $"{Supervisor.Patron.Given}={heir.Value}\0")}SystemRoot={root}\0windir={root}\0\0";
+    }
+    // Tests only: a process outside any job of its own, so that it stays in the
+    // one its creator is in. No console, the same few variables, and nothing
+    // inherited but the handle in "heir".
+    internal static System.Diagnostics.Process Fork(Supervisor.Bequest? heir,params string[] arguments) {
+        string exe=Path.Combine(AppContext.BaseDirectory,"CrossApp.exe");
+        Require(string.Equals(exe,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase) &&
+                arguments.All(x=>x.Length>0 && !x.Any(c=>c is ' ' or '"' or '\\')));
+        var command=new StringBuilder($"\"{exe}\"");
+        foreach (string argument in arguments) command.Append(' ').Append(argument);
+        nuint bytes=0;
+        InitializeProcThreadAttributeList(0,1,0,ref bytes);
+        Require(bytes>0 && bytes<=65536);
+        nint attributes=Marshal.AllocHGlobal((int)bytes);
+        nint left=Marshal.AllocHGlobal(IntPtr.Size);
+        nint environment=Marshal.StringToHGlobalUni(Surroundings(heir));
+        bool initialized=false;
+        try {
+            initialized=InitializeProcThreadAttributeList(attributes,1,0,ref bytes);
+            Require(initialized);
+            if (heir!=null) {
+                Marshal.WriteIntPtr(left,heir.Value);
+                Require(UpdateProcThreadAttribute(attributes,0,HandleList,left,(nuint)IntPtr.Size,0,0));
+            }
+            StartupEx startup=new(){Size=(uint)Marshal.SizeOf<StartupEx>(),Attributes=attributes};
+            if (!CreateProcessW(exe,command,0,0,heir!=null,Extended|DetachedProcess|0x400,environment,
+                                AppContext.BaseDirectory,ref startup,out var created)) throw new LaunchFailure();
+            // Held until the other handle is open, so the number means this process.
+            using var process=new SafeProcessHandle(created.Process,true);
+            using var thread=new SafeFileHandle(created.Thread,true);
+            var view=System.Diagnostics.Process.GetProcessById(checked((int)created.Pid));
+            try {
+                Require(GetProcessId(view.SafeHandle)==created.Pid);
+                return view;
+            } catch { view.Dispose(); throw; }
+        } finally {
+            GC.KeepAlive(heir);
+            if (initialized) DeleteProcThreadAttributeList(attributes);
+            Marshal.FreeHGlobal(environment);
+            Marshal.FreeHGlobal(left);
             Marshal.FreeHGlobal(attributes);
         }
     }
@@ -247,10 +324,17 @@ sealed class ContainedProcess : IDisposable {
     }
     public void Dispose() {
         if (job.IsClosed || Supervision!=null) return;
+        Link?.Dispose();
         try {
             // Unconfirmed membership must never use job accounting as exit evidence.
             if (DirectAttempt) {
                 Cleared=DirectConfirmed && Exited && ExitCode==Forced && Environment.TickCount64<end;
+                return;
+            }
+            if (outer && Drains!=0) {
+                // Do not issue a fourth termination attempt or convert a failed
+                // drain into success by waiting for kill-on-close.
+                Cleared=(process==null || Exited) && Active()==0 && Refusals==0;
                 return;
             }
             if (process!=null && !Exited) Abort(AbortSource.Cleanup,end);

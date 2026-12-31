@@ -18,6 +18,7 @@ sealed class Channel(PipeStream stream,long cutoff,CancellationToken cancellatio
         cancellation.ThrowIfCancellationRequested();
         if (Environment.TickCount64>=cutoff) throw new TimeoutException();
     }
+    internal Channel Renew(long until,CancellationToken token) => new(stream,until,token);
     public async Task Send(string text) {
         Check();
         int length=Utf8.GetByteCount(text);
@@ -179,17 +180,58 @@ sealed class Round {
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicInfo { public nint Status,Peb,Affinity,Priority,Id,Parent; }
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(nint process,int kind,
+        out BasicInfo info,int size,out int used);
+    internal static bool TrueParent(Process parent) => TrueParent(parent,Environment.ProcessPath);
+    internal static bool TrueParent(Process parent,string? expectedPath) {
+        using var self=Process.GetCurrentProcess();
+        return Lineage(ParentId(),checked((uint)parent.Id),parent.StartTime.ToFileTimeUtc(),self.StartTime.ToFileTimeUtc(),
+            parent.MainModule?.FileName,expectedPath) && !parent.HasExited;
+    }
+    // The PID the kernel recorded as this process's creator. Zero when unknown.
+    internal static uint ParentId() {
+        int size=Marshal.SizeOf<BasicInfo>();
+        using var self=Process.GetCurrentProcess();
+        return IntPtr.Size==8 && NtQueryInformationProcess(self.Handle,0,out var info,size,out var used)==0 &&
+            used==size && info.Parent>0 && info.Parent<=uint.MaxValue ? (uint)info.Parent : 0;
+    }
+    // Every input is passed in, so each condition can be exercised on its own.
+    // A PID alone proves nothing: a process created after this one cannot have
+    // created it, whatever PID it now carries.
+    internal static bool Lineage(uint recorded,uint candidate,long candidateBorn,long selfBorn,string? image,string? expectedPath) =>
+        !string.IsNullOrWhiteSpace(expectedPath) && Path.IsPathFullyQualified(expectedPath) &&
+        recorded!=0 && recorded==candidate && candidateBorn<=selfBorn &&
+        string.Equals(image,expectedPath,StringComparison.OrdinalIgnoreCase);
+    static bool VerifiedSibling(Process server) {
+        using var self=Process.GetCurrentProcess();
+        int size=Marshal.SizeOf<BasicInfo>();
+        return server.Id!=self.Id && !server.HasExited &&
+            NtQueryInformationProcess(self.Handle,0,out var local,size,out var first)==0 && first==size &&
+            NtQueryInformationProcess(server.Handle,0,out var remote,size,out var second)==0 && second==size &&
+            local.Id==self.Id && remote.Id==server.Id && local.Parent!=0 &&
+            local.Parent==remote.Parent && local.Parent!=remote.Id &&
+            string.Equals(server.MainModule?.FileName,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase);
+    }
+    // Diagnostic only. Recorded on every refusal, never consulted by Peer.
+    internal static Refusal Refused {get;private set;}
+    static Refusal Kin(Process server) {
+        try { return VerifiedSibling(server) ? Refusal.Sibling : Refusal.Stranger; }
+        catch { return Refusal.Stranger; }
+    }
     public static async Task<int> Peer(string name,long cutoff,Func<Channel,Process,Task> exchange,bool fixture=false) {
-        if (!Guid.TryParseExact(name,"N",out _)) return 3;
+        Refused=Refusal.None;
+        if (!Guid.TryParseExact(name,"N",out _)) { Refused=Refusal.Name; return 3; }
         try {
             using var budget=new CancellationTokenSource(Remaining(cutoff));
             using var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,
                 PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
             await pipe.ConnectAsync(Remaining(cutoff),budget.Token).ConfigureAwait(false);
-            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var server)) return 3;
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var server)) { Refused=Refusal.Server; return 3; }
             using var parent=Process.GetProcessById(checked((int)server));
-            if (parent.HasExited || !string.Equals(parent.MainModule?.FileName,
-                    Environment.ProcessPath,StringComparison.OrdinalIgnoreCase)) return 3;
+            // Only the kernel parent may serve this process. There is no other admission path.
+            if (!TrueParent(parent)) { Refused=Kin(parent); return 3; }
             try {
                 await exchange(new Channel(pipe,cutoff,budget.Token),parent).ConfigureAwait(false);
             } catch (ConfirmationEof) { throw; }
@@ -202,6 +244,7 @@ sealed class Round {
         } catch (ConfirmationEof) { return ConfirmationEof.Code; }
           catch (Exception failure) {
               if (fixture) FixtureFault.Publish(name,failure);
+              if (Refused==Refusal.None) Refused=Refusal.Exchange;
               return 3;
           }
     }
@@ -282,3 +325,5 @@ sealed class FixtureFault : IDisposable {
     }
     public void Dispose() { try { map?.Dispose(); } catch (Exception) { } }
 }
+
+enum Refusal { None, Name, Server, Sibling, Stranger, Exchange }
