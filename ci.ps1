@@ -85,7 +85,7 @@ $gate=(Resolve-Path "$run/SamdiveGate.dll").Path
 $gateHash=(Get-FileHash $gate -Algorithm SHA256).Hash
 $common=@("-p:GateFile=$gate","-p:GateHash=$gateHash")+$artifacts
 
-$projects=@('Tests/Tests.csproj','Pilot/Pilot.csproj','App/Samdive.csproj','CrossApp/CrossApp.csproj')
+$projects=@('Tests/Tests.csproj','Pilot/Pilot.csproj','App/Samdive.csproj','CrossApp/CrossApp.csproj','LinkTests/LinkTests.csproj')
 $restore=@('--configfile','NuGet.Config','--use-lock-file','--no-http-cache','-p:DisableImplicitNuGetFallbackFolder=true','-p:NuGetAudit=true','-p:NuGetAuditMode=all','-p:TreatWarningsAsErrors=true','-p:Configuration=Release')+$common
 Invoke-Checked dotnet @('--version')
 foreach ($project in $projects) {
@@ -110,11 +110,11 @@ $env:NUGET_PACKAGES="$PSScriptRoot/$run/locked"
 foreach ($project in $projects) {
     Invoke-Checked dotnet (@('restore',$project,'--source',$feed,'--locked-mode','--force')+$restore)
 }
-foreach ($name in 'App','Core','Pilot','Tests','CrossApp') {
+foreach ($name in 'App','Core','Pilot','Tests','CrossApp','Link','LinkTests') {
     if (!(Test-Path "$name/packages.lock.json" -PathType Leaf)) { throw "Missing lock: $name" }
 }
 foreach ($project in $projects) {
-    if ($project -like 'Tests/*' -or $project -eq 'CrossApp/CrossApp.csproj') {
+    if ($project -like 'Tests/*' -or $project -eq 'CrossApp/CrossApp.csproj' -or $project -eq 'LinkTests/LinkTests.csproj') {
         if ($project -eq 'CrossApp/CrossApp.csproj' -and (Test-Path -LiteralPath "$run/artifacts/bin/CrossApp") -and @(Get-ChildItem -LiteralPath "$run/artifacts/bin/CrossApp" -Recurse -File -Force).Count -ne 0) { throw 'Stale apphost' }
         Invoke-Checked dotnet (@('build',$project,'-c','Release','--no-restore')+$common)
     } else {
@@ -123,6 +123,11 @@ foreach ($project in $projects) {
     }
 }
 Assert-Payload $stage
+# Test programs, and what the application does not use yet, stay out of the package.
+function Assert-Unshipped([string]$Root) {
+    if (@(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Where-Object { $_.Name -match '^(Samdive\.Link|LinkTests|CrossApp|Tests)\.' }).Count -ne 0) { throw 'Unshipped file in the package' }
+}
+Assert-Unshipped $stage
 # The published resources must be the build's own outputs, and stay the same up to the package.
 $resources=Get-ResourceDigests $stage
 Assert-ResourceCandidates $resources "$PSScriptRoot/$run/artifacts"
@@ -804,10 +809,20 @@ try {
     Assert-LabStopped
     $supervisorOK = $true
 } catch { Write-Output "Supervisor cases FAILED" }
+# The cage cases too, whatever came of the three suites above.
+$cageOK = $false
+try {
+    $cage = @(Get-ChildItem -LiteralPath "$run/artifacts/bin/LinkTests" -File -Recurse -Filter LinkTests.exe)
+    if ($cage.Count -ne 1) { throw 'Expected one LinkTests program' }
+    & "$PSScriptRoot/LinkTests/cage.ps1" -Folder $cage[0].DirectoryName -Runtime $dotnetRoot
+    $cageOK = $true
+} catch { Write-Output "Cage cases FAILED" }
 Write-Output "CrossCheck syntheticOK=$syntheticOK lifecycleOK=$lifecycleOK"
 Write-Output "Supervisor supervisorOK=$supervisorOK"
+Write-Output "Cage cageOK=$cageOK"
 if (!$syntheticOK -or !$lifecycleOK) { throw 'CrossApp suite failure' }
 if (!$supervisorOK) { throw 'Supervisor suite failure' }
+if (!$cageOK) { throw 'Cage suite failure' }
 & "$PSScriptRoot/Tests/Package.Tests.ps1"
 if (!$?) { throw 'Package checks failed' }
 [xml]$manifest=Get-Content -Raw -Encoding UTF8 AppxManifest.xml
@@ -831,6 +846,7 @@ Assert-SameResources $resources (Get-ResourceDigests $stage) 'before packing'
 Invoke-Checked MakeAppx.exe @('pack','/d',$stage,'/p',"$run/Samdive.msix")
 Invoke-Checked MakeAppx.exe @('unpack','/p',"$run/Samdive.msix",'/d',"$run/check")
 Assert-Payload "$run/check"
+Assert-Unshipped "$run/check"
 Assert-SameResources $resources (Get-ResourceDigests "$run/check") 'after unpacking'
 Invoke-Checked python @('-I','-B','-X','utf8','Tests/audit.py','--package-pri',$run,$sdkBin,$env:NUGET_PACKAGES)
 [xml]$actual=Get-Content -Raw -Encoding UTF8 "$run/check/AppxManifest.xml"
