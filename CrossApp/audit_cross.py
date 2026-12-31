@@ -17,7 +17,7 @@ assert observer.count('fence.Invoke(')*2+2<=64
 assert 'finally { check(); }' in planner and 'desk.Read(role,Guard,checked(issued+limit))' in planner
 assert 'desk.Revoke();' in planner and planner.count('if (!desk.Cleared) throw')==2
 assert 'AssignProcessToJobObject' not in observer+job
-assert job.index('UpdateProcThreadAttribute(attributes,0,JobList') < job.index('CreateProcessW(exe,command,0,0,false,Suspended|Extended|consoleMode') < job.index('IsProcessInJob(process,job') < job.index('ResumeThread(thread)')
+assert job.index('UpdateProcThreadAttribute(attributes,0,JobList') < job.index('CreateProcessW(exe,command,0,0,Heir!=null,Suspended|Extended|DetachedProcess') < job.index('IsProcessInJob(process,job') < job.index('ResumeThread(thread)')
 assert 'actual.Flags==limits.Flags' in job and 'Active()==0' in job
 assert 'GetExitCodeProcess(process!,out var code)' in job and 'if (code!=0) throw new PeerFailure(code);' in job
 assert 'if (!Cleared) throw' in observer and 'if (!Cleared) throw' in channel
@@ -130,11 +130,13 @@ def check_lifecycle(job, channel, lifecycle):
     assert 'watch.Attempts==3 && !watch.Accepted && ContainedProcess.Outstanding && watch.RetainedExit' in lifecycle
     assert 'retained.ContainsKey(this) && !owned.IsClosed' in job and 'WaitForSingleObject(owned,1000)==0' in job
     assert 'await PersistentDenial(end)' in lifecycle and 'count==30' in lifecycle
-    assert 'NoWindow=0x08000000, DetachedProcess=0x00000008;' in job
-    assert 'uint consoleMode=mode=="--observe" ? NoWindow : DetachedProcess;' in job
-    assert 'false,Suspended|Extended|consoleMode|0x400,environment' in job
+    # WPF finds its fonts through windir. Without it no window with text opens.
+    assert 'SystemRoot={root}\\0windir={root}\\0\\0"' in job
+    # No console for anybody: its host would be one more process in the job.
+    assert 'DetachedProcess=0x00000008;' in job and 'NoWindow' not in job and '0x08000000' not in job
+    assert 'Heir!=null,Suspended|Extended|DetachedProcess|0x400,environment' in job and 'Require(outer || Heir==null);' in job
     assert 'Environment.GetEnvironment' not in job and 'Marshal.StringToHGlobalUni(block)' in job
-    assert job.index('if (!member || failMembership)') < job.index('SuspendThread(thread)==1') < job.index('throw new MembershipFailure()') < job.index('ResumeCalls++;') < job.index('Require(ResumeThread(thread)==1)')
+    assert job.index('if (!member || failMembership)') < job.index('SuspendThread(thread)==1') < job.index('throw new MembershipFailure()') < job.index('ResumeCalls++;') < job.index('return ResumeThread(thread)==1;') < job.index('Require(release==null ? Supervisor.Release(leased,Thaw) : release(Thaw));')
     assert 'child.ResumeCalls==0' in lifecycle and 'child.SuspendedProof' in lifecycle
     assert 'byte[] header={1,8,0,0}' in channel and 'await pipe.SendBadHeader()' in lifecycle
     assert 'if (length is <1 or >Maximum) throw new FrameLength(length);' in channel
@@ -260,10 +262,10 @@ mutations=[
     (2,'ack && receipt && eof && failure==null','eof && failure==3'),
     (2,'catch (SendLength error)','catch (Exception error)'),
     (2,'await Protocol(end,"early");',''),
-    (0,'consoleMode|0x400,environment','consoleMode,0'),
-    (0,'? NoWindow : DetachedProcess','? NoWindow : NoWindow'),
+    (0,'DetachedProcess|0x400,environment','DetachedProcess,0'),
     (0,'DetachedProcess=0x00000008','DetachedProcess=0x08000000'),
-    (0,'false,Suspended|Extended','true,Suspended|Extended'),
+    (0,'windir={root}\\0',''),
+    (0,'Heir!=null,Suspended|Extended','true,Suspended|Extended'),
     (0,'if (!member || failMembership)','if (!member)'),
     (0,'SuspendThread(thread)==1','true'),
     (2,'child.ResumeCalls==0','true'),
@@ -304,6 +306,10 @@ def diagnostic_exits(script):
     assert 'Snapshot(new CheckFailure(0)); '+report+' } return result;' in normalized
     assert 'while (pipe.Read(discard,0,discard.Length)>0) { } throw new InvalidDataException();' in normalized
     assert '[CrossCheck]::OverflowProbe()' in normalized
+if not (root.parent/'ci.ps1').exists():
+    # A working copy without the cloud check. The cloud check itself pins this file.
+    print('SKIPPED: no ci.ps1 here, so its diagnostics were not checked')
+    raise SystemExit(0)
 script=(root.parent/'ci.ps1').read_text()
 diagnostic_exits(script)
 for token,replacement in [('Log(errorLog.LifecycleFault());',''),('if (lifecycle && errorLog.Count!=0)','if (false)')]:
@@ -329,7 +335,7 @@ def gates(round_src, cases, ci, app):
     assert 'if (probe.Success) { var g=probe.Groups; Log($"FixtureProbe case=' in c
     assert 'internal FixtureFault(string name) { Reset();' in r
     assert 'void Reset() { first=null; remote=null; mapError=null; }' in r
-    assert 'catch (Exception failure) { if (fixture) FixtureFault.Publish(name,failure); return 3; }' in r
+    assert 'catch (Exception failure) { if (fixture) FixtureFault.Publish(name,failure); if (Refused==Refusal.None) Refused=Refusal.Exchange; return 3; }' in r
     assert r'return System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[A-Za-z0-9_]{1,28}\z") ? name : "Unknown";' in r
     assert r'@"\AP\|([A-Za-z0-9_]{1,28})\|([A-Za-z0-9_]{1,28})\r\n"' in c
     for name in ('InvalidOperationException','OperationCanceledException'):

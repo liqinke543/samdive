@@ -1,10 +1,10 @@
 # Samdive Windows x64 build check
 
-Create dev/mainline-candidate-5 once. After its first run passes review, fast-forward dev/windows-v1 to the same commit and check its own run. The workflow pins the single parent commit, its tree and all 51 other files. Update those pins for each future candidate.
+This branch, dev/cross-app-check11, is a check only. Create it once and read its first run. Never merge it or fast-forward another branch to it. It compiles the cross-app supervisor for Windows and runs its cases beside the 45 and 30 that mainline has. The workflow pins the single parent commit, its tree and every other file.
 
 The runner needs .NET 10 x64, MSVC, a Windows SDK with MakeAppx, Python 3 and PowerShell 7. ci.ps1 uses NuGet.org for initial dependency discovery and auditing. It verifies package signatures, records license metadata and repeats restore in locked mode from a local feed. First-run locks are provisional. Check package licenses, versions and hashes before trusting or distributing any build.
 
-Only synthetic tests run. Neither application is launched. The unsigned intermediate uses version 0.1.4.0. It stays on the runner. Only lock files, license metadata and an unsigned package digest are retained after success. This check does not validate signing, deployment, device access, service integration or upgrade safety.
+Only synthetic tests run. The Samdive application is never launched. The supervisor cases do launch the cross-app test program, its panel and its sample windows, as the runner's user without administrator rights. Real writes and real models stay off. The unsigned intermediate uses version 0.1.4.0. It stays on the runner. Only lock files, license metadata and an unsigned package digest are retained after success. This check does not validate signing, deployment, device access, service integration or upgrade safety.
 
 
 The offline packager takes -PreviousVersion 0.1.3.0 for this build. It needs Python 3 and MakePri from the same x64 SDK as MakeAppx. CI and the offline build check the unpacked resource map against a separate merge of three hash-pinned framework indexes extracted from restored NuGet archives. The expected framework path digest comes from run 52764346926. A two-page map without the framework must fail. SignTool verification must exit zero. Its two output streams stay separate in the local build directory.
